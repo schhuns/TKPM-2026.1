@@ -73,6 +73,7 @@ If no Gemini key is configured or the provider is unavailable, recipe suggestion
 
 ## Course deliverables
 
+- Current implementation status and team follow-up checklist: [docs/implementation-status.md](docs/implementation-status.md).
 - D2 architecture, data model, API outline, and sequence diagrams: [docs/design.md](docs/design.md).
 - D3 prototype: run the app with the steps above and demonstrate household, shopping, pantry, AI, and meal-planning flows.
 - D4 test cases and observed automated/API/browser results: [docs/test-plan.md](docs/test-plan.md). The live Gemini provider path has not been evaluated.
