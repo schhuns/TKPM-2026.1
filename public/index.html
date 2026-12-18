@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FreshPlan — Convenience Grocery & Smart Kitchen System</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="auth-view" class="auth-container">
+    <div class="auth-card">
+      <h1>🥗 FreshPlan</h1>
+      <p class="subtitle">Convenience Grocery, Refrigerator & Smart Meal Planning</p>
+      <form id="login-form">
+        <label>Email
+          <input type="email" id="login-email" required value="homemaker@family.local" />
+        </label>
+        <label>Password
+          <input type="password" id="login-password" required value="password123" />
+        </label>
+        <button type="submit" class="btn btn-primary full-width">Sign In</button>
+      </form>
+      <div class="demo-accounts">
+        <p>Quick Demo Login:</p>
+        <div class="btn-group">
+          <button class="btn btn-outline" onclick="quickLogin('homemaker@family.local')">Homemaker</button>
+          <button class="btn btn-outline" onclick="quickLogin('member@family.local')">Family Member</button>
+          <button class="btn btn-outline" onclick="quickLogin('admin@family.local')">Admin</button>
+        </div>
+      </div>
+      <div id="auth-error" class="error-msg hidden"></div>
+    </div>
+  </div>
+
+  <div id="app-view" class="app-layout hidden">
+    <aside class="sidebar">
+      <div class="brand">
+        <h2>🥗 FreshPlan</h2>
+        <span id="user-badge" class="badge"></span>
+      </div>
+      <nav class="nav-menu">
+        <button class="nav-btn active" data-tab="dashboard">📊 Dashboard & Alerts</button>
+        <button class="nav-btn" data-tab="shopping">🛒 Shopping Lists</button>
+        <button class="nav-btn" data-tab="fridge">❄️ Refrigerator</button>
+        <button class="nav-btn" data-tab="meals">📅 Meal Planning</button>
+        <button class="nav-btn" data-tab="ai">🤖 AI Dish Suggestions</button>
+        <button class="nav-btn" data-tab="reports">📈 Reports & Stats</button>
+        <button class="nav-btn admin-only hidden" data-tab="admin">⚙️ Admin Panel</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div id="family-info" class="family-box"></div>
+        <button id="logout-btn" class="btn btn-outline full-width">Sign Out</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <!-- DASHBOARD -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <h1>Dashboard & Expiration Alerts</h1>
+        <div id="dashboard-kpis" class="kpi-grid"></div>
+        <h2>⚠️ Expiring Soon (3-Day Window)</h2>
+        <div id="alerts-container" class="card-grid"></div>
+        <div class="section-header">
+          <h2>🔮 Consumption Forecasting (AI Bonus)</h2>
+        </div>
+        <div id="forecast-container" class="card-grid"></div>
+        <div class="card">
+          <h3>🥗 My Dietary Preferences</h3>
+          <form id="user-preferences-form" class="inline-form">
+            <select id="pref-diet">
+              <option value="balanced">Balanced</option>
+              <option value="high-protein">High-Protein</option>
+              <option value="low-carb">Low-Carb</option>
+              <option value="vegetarian">Vegetarian</option>
+            </select>
+            <input type="number" id="pref-calories" placeholder="Max Calories (e.g. 600)" />
+            <input type="text" id="pref-allergies" placeholder="Allergies (comma-separated)" />
+            <button type="submit" class="btn btn-primary">Save Preferences</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- SHOPPING LISTS -->
+      <section id="tab-shopping" class="tab-panel">
+        <div class="section-header">
+          <h1>🛒 Family Shopping Lists</h1>
+          <form id="new-list-form" class="inline-form">
+            <input type="text" id="new-list-title" placeholder="List title (e.g. Weekend BBQ)" required />
+            <select id="new-list-type">
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly</option>
+            </select>
+            <button type="submit" class="btn btn-primary">+ Create List</button>
+          </form>
+        </div>
+
+        <div class="card" id="family-group-card">
+          <div class="section-header" style="margin-bottom:0.5rem">
+            <div>
+              <h3>👨‍👩‍👧‍👦 Family Group & Sharing</h3>
+              <p id="family-group-status" class="muted"></p>
+            </div>
+            <div class="inline-form">
+              <form id="create-family-form" class="inline-form">
+                <input type="text" id="new-family-name" placeholder="New group name" required />
+                <button type="submit" class="btn btn-outline btn-sm">Create Group</button>
+              </form>
+              <form id="join-family-form" class="inline-form">
+                <input type="text" id="join-family-code" placeholder="Invite code" required />
+                <button type="submit" class="btn btn-primary btn-sm">Join Group</button>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <div id="shopping-lists-container" class="stack"></div>
+      </section>
+
+      <!-- REFRIGERATOR -->
+      <section id="tab-fridge" class="tab-panel">
+        <div class="section-header">
+          <h1>❄️ Refrigerator & Pantry</h1>
+          <div class="inline-form">
+            <input type="text" id="fridge-search" placeholder="Search food..." />
+            <select id="fridge-category-filter">
+              <option value="">All Categories</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Add Food Item</h3>
+          <form id="add-fridge-form" class="grid-form">
+            <input type="text" id="f-name" placeholder="Food name" required />
+            <select id="f-category" required></select>
+            <input type="number" id="f-qty" placeholder="Qty" step="0.1" required />
+            <select id="f-unit" required></select>
+            <input type="date" id="f-exp" required />
+            <select id="f-loc">
+              <option value="Fridge">Fridge</option>
+              <option value="Freezer">Freezer</option>
+              <option value="Pantry">Pantry</option>
+            </select>
+            <button type="submit" class="btn btn-primary">Add to Fridge</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3>📷 Receipt / Text Scanner (AI Bonus)</h3>
+          <p class="muted">Paste receipt lines (e.g. <code>Chicken Breast 500g</code>, <code>2 pcs Broccoli</code>) to auto-extract and add to fridge:</p>
+          <textarea id="receipt-input" rows="3" placeholder="Chicken Breast 500g&#10;Milk 1 L&#10;2 pcs Broccoli"></textarea>
+          <button id="parse-receipt-btn" class="btn btn-outline">Parse & Add to Fridge</button>
+        </div>
+
+        <div id="fridge-items-container" class="card-grid"></div>
+      </section>
+
+      <!-- MEAL PLANNING -->
+      <section id="tab-meals" class="tab-panel">
+        <div class="section-header">
+          <h1>📅 Meal Planning & Recipes</h1>
+          <button id="auto-shop-btn" class="btn btn-primary">Auto-Create Shopping List for Missing Ingredients</button>
+        </div>
+        <div class="card">
+          <h3>Plan a Meal</h3>
+          <form id="add-meal-form" class="inline-form">
+            <input type="date" id="m-date" required />
+            <select id="m-type">
+              <option value="breakfast">Breakfast</option>
+              <option value="lunch">Lunch</option>
+              <option value="dinner">Dinner</option>
+            </select>
+            <select id="m-recipe"></select>
+            <button type="submit" class="btn btn-primary">Add to Plan</button>
+          </form>
+        </div>
+        <div id="meal-plans-container" class="card-grid"></div>
+        <h2>📖 Recipe Catalog</h2>
+        <div id="recipes-container" class="card-grid"></div>
+      </section>
+
+      <!-- AI SUGGESTIONS -->
+      <section id="tab-ai" class="tab-panel">
+        <div class="section-header">
+          <h1>🤖 Smart Dish Suggestions (AI Facade)</h1>
+          <button id="run-eval-btn" class="btn btn-outline">Run Qualitative Evaluation</button>
+        </div>
+        <div class="card">
+          <form id="ai-filter-form" class="inline-form">
+            <select id="ai-diet">
+              <option value="balanced">Balanced Diet</option>
+              <option value="high-protein">High-Protein</option>
+              <option value="low-carb">Low-Carb</option>
+              <option value="vegetarian">Vegetarian</option>
+            </select>
+            <input type="number" id="ai-calories" placeholder="Max Calories (e.g. 500)" />
+            <input type="text" id="ai-allergies" placeholder="Allergies (comma-separated)" />
+            <button type="submit" class="btn btn-primary">Suggest Dishes</button>
+          </form>
+        </div>
+        <div id="ai-eval-container" class="card hidden"></div>
+        <div id="ai-suggestions-container" class="stack"></div>
+      </section>
+
+      <!-- REPORTS -->
+      <section id="tab-reports" class="tab-panel">
+        <h1>📈 Reports & Consumption Statistics</h1>
+        <div id="reports-summary" class="card-grid"></div>
+        <div class="card">
+          <h3>Recent Food Activity Logs</h3>
+          <table class="data-table">
+            <thead>
+              <tr><th>Date</th><th>Item</th><th>Category</th><th>Quantity</th><th>Action</th></tr>
+            </thead>
+            <tbody id="reports-logs-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ADMIN -->
+      <section id="tab-admin" class="tab-panel">
+        <h1>⚙️ System Administration</h1>
+        <div id="admin-metrics" class="card-grid"></div>
+        <div class="card">
+          <h3>User Management</h3>
+          <form id="admin-add-user-form" class="inline-form">
+            <input type="text" id="au-name" placeholder="Full Name" required />
+            <input type="email" id="au-email" placeholder="Email" required />
+            <select id="au-role">
+              <option value="homemaker">Homemaker</option>
+              <option value="family_member">Family Member</option>
+              <option value="admin">Admin</option>
+            </select>
+            <button type="submit" class="btn btn-primary">Create User</button>
+          </form>
+          <table class="data-table">
+            <thead><tr><th>ID</th><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Preferences</th><th>Action</th></tr></thead>
+            <tbody id="admin-users-body"></tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3>Family Groups</h3>
+          <form id="admin-add-family-form" class="inline-form">
+            <input type="text" id="af-name" placeholder="Group Name" required />
+            <input type="text" id="af-code" placeholder="Invite Code (optional)" />
+            <button type="submit" class="btn btn-primary">Create Group</button>
+          </form>
+          <table class="data-table">
+            <thead><tr><th>ID</th><th>Group Name</th><th>Invite Code</th><th>Members</th><th>Actions</th></tr></thead>
+            <tbody id="admin-families-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+  <script src="app.js"></script>
+</body>
+</html>

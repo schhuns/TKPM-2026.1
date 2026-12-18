@@ -1,0 +1,18 @@
+{
+  "name": "convenience-grocery-system",
+  "version": "1.0.0",
+  "description": "Convenience Grocery & Smart Kitchen Management System",
+  "main": "server/src/index.js",
+  "scripts": {
+    "start": "node server/src/index.js",
+    "dev": "node --watch server/src/index.js",
+    "test": "node server/tests/run-tests.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.19.2",
+    "bcryptjs": "^2.4.3",
+    "jsonwebtoken": "^9.0.2",
+    "sql.js": "^1.11.0"
+  }
+}
