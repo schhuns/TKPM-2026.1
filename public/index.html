@@ -1,11 +1,14 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#14281d" />
   <title>FreshPlan — Convenience Grocery & Smart Kitchen System</title>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=20261227-reports-date-display" />
 </head>
+
 <body>
   <div id="auth-view" class="auth-container">
     <div class="auth-card">
@@ -23,8 +26,8 @@
       <div class="demo-accounts">
         <p>Quick Demo Login:</p>
         <div class="btn-group">
-          <button class="btn btn-outline" onclick="quickLogin('homemaker@family.local')">Homemaker</button>
-          <button class="btn btn-outline" onclick="quickLogin('member@family.local')">Family Member</button>
+          <button class="btn btn-outline" onclick="quickLogin('homemaker1@family.local')">Homemaker</button>
+          <button class="btn btn-outline" onclick="quickLogin('member1@family.local')">Family Member</button>
           <button class="btn btn-outline" onclick="quickLogin('admin@family.local')">Admin</button>
         </div>
       </div>
@@ -33,19 +36,103 @@
   </div>
 
   <div id="app-view" class="app-layout hidden">
-    <aside class="sidebar">
+    <header class="mobile-header">
+      <button type="button" id="mobile-menu-btn" class="mobile-brand-btn" aria-label="Open menu" aria-expanded="false"
+        aria-controls="mobile-sidebar">
+        <span class="mobile-logo-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
+            <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" />
+          </svg>
+        </span>
+        <span class="mobile-brand-title">FreshPlan</span>
+      </button>
+      <button type="button" id="mobile-user-badge" class="mobile-profile-btn" title="Toggle My Account"
+        aria-label="Toggle My Account" onclick="toggleAccountTab()">
+        <span id="mobile-avatar" class="avatar avatar-sm"></span>
+      </button>
+    </header>
+
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+    <aside id="mobile-sidebar" class="sidebar">
       <div class="brand">
-        <h2>🥗 FreshPlan</h2>
-        <span id="user-badge" class="badge"></span>
+        <div class="brand-row">
+          <h2>🥗 FreshPlan</h2>
+          <button type="button" id="sidebar-close-btn" class="sidebar-close-btn" aria-label="Close menu">✕</button>
+        </div>
+        <button type="button" class="sidebar-profile-btn" title="View or edit my account"
+          onclick="activateTab('account')">
+          <span id="sidebar-avatar" class="avatar avatar-md"></span>
+          <span class="sidebar-profile-meta">
+            <span id="user-badge" class="sidebar-profile-name"></span>
+            <span id="user-role-badge" class="sidebar-profile-role"></span>
+          </span>
+        </button>
       </div>
       <nav class="nav-menu">
-        <button class="nav-btn active" data-tab="dashboard">📊 Dashboard & Alerts</button>
-        <button class="nav-btn" data-tab="shopping">🛒 Shopping Lists</button>
-        <button class="nav-btn" data-tab="fridge">❄️ Refrigerator</button>
-        <button class="nav-btn" data-tab="meals">📅 Meal Planning</button>
-        <button class="nav-btn" data-tab="ai">🤖 AI Dish Suggestions</button>
-        <button class="nav-btn" data-tab="reports">📈 Reports & Stats</button>
-        <button class="nav-btn admin-only hidden" data-tab="admin">⚙️ Admin Panel</button>
+        <button class="nav-btn active" data-tab="dashboard">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="8" height="8" rx="1.5" />
+            <rect x="13" y="3" width="8" height="5" rx="1.5" />
+            <rect x="13" y="10" width="8" height="11" rx="1.5" />
+            <rect x="3" y="13" width="8" height="8" rx="1.5" />
+          </svg>
+          <span>Dashboard & Alerts</span>
+        </button>
+        <button class="nav-btn" data-tab="shopping">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="21" r="1" />
+            <circle cx="19" cy="21" r="1" />
+            <path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12" />
+          </svg>
+          <span>Shopping Lists</span>
+        </button>
+        <button class="nav-btn" data-tab="fridge">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 6a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6Z" />
+            <path d="M5 10h14" />
+            <path d="M15 7v1" />
+            <path d="M15 14v2" />
+          </svg>
+          <span>Refrigerator</span>
+        </button>
+        <button class="nav-btn" data-tab="meals">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="18" rx="2" />
+            <path d="M16 2v4M8 2v4M3 10h18" />
+          </svg>
+          <span>Meal Planning</span>
+        </button>
+        <button class="nav-btn" data-tab="reports">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 3v18h18" />
+            <path d="M18 17V9M13 17V5M8 17v-3" />
+          </svg>
+          <span>Reports & Stats</span>
+        </button>
+        <button class="nav-btn" data-tab="account">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="8" r="4" />
+            <path d="M4 21a8 8 0 0 1 16 0" />
+          </svg>
+          <span>My Account</span>
+        </button>
+        <button class="nav-btn admin-only hidden" data-tab="admin">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.6.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.6-.9l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.9l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.6-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.6.9l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.8Z" />
+          </svg>
+          <span>Admin Panel</span>
+        </button>
       </nav>
       <div class="sidebar-footer">
         <div id="family-info" class="family-box"></div>
@@ -56,14 +143,13 @@
     <main class="main-content">
       <!-- DASHBOARD -->
       <section id="tab-dashboard" class="tab-panel active">
-        <h1>Dashboard & Expiration Alerts</h1>
-        <div id="dashboard-kpis" class="kpi-grid"></div>
-        <h2>⚠️ Expiring Soon (3-Day Window)</h2>
-        <div id="alerts-container" class="card-grid"></div>
-        <div class="section-header">
-          <h2>🔮 Consumption Forecasting (AI Bonus)</h2>
+        <div class="dashboard-header">
+          <h1>Dashboard</h1>
+          <button type="button" id="open-family-group-btn" class="btn btn-primary btn-sm dashboard-group-btn" onclick="openFamilyGroupModal()">+ Group</button>
         </div>
-        <div id="forecast-container" class="card-grid"></div>
+        <div id="dashboard-kpis" class="kpi-grid"></div>
+        <h2>Expiring Soon (3-Day)</h2>
+        <div id="alerts-container" class="card-grid"></div>
         <div class="card">
           <h3>🥗 My Dietary Preferences</h3>
           <form id="user-preferences-form" class="inline-form">
@@ -80,10 +166,70 @@
         </div>
       </section>
 
+      <!-- MY ACCOUNT -->
+      <section id="tab-account" class="tab-panel">
+        <div class="dashboard-header account-page-header">
+          <h1>My Account</h1>
+          <button type="button" id="account-logout-btn" class="btn btn-outline btn-sm">Sign Out</button>
+        </div>
+        <div class="card account-hero-card">
+          <div class="account-hero">
+            <div class="avatar-upload-wrap">
+              <div id="profile-avatar-preview" class="avatar avatar-xl"></div>
+              <label for="profile-avatar-input" class="avatar-edit-fab" title="Change profile picture"
+                aria-label="Change profile picture">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <path
+                    d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                  <circle cx="12" cy="13" r="3" />
+                </svg>
+              </label>
+              <input type="file" id="profile-avatar-input" accept="image/png,image/jpeg,image/webp"
+                class="visually-hidden" />
+            </div>
+            <div class="account-hero-info">
+              <h2 id="account-hero-name" class="account-hero-name"></h2>
+              <p id="account-hero-email" class="muted"></p>
+              <div class="account-photo-actions">
+                <label for="profile-avatar-input" class="btn btn-outline btn-sm">Change Photo</label>
+                <button type="button" id="remove-avatar-btn" class="btn btn-outline btn-sm hidden">Remove Photo</button>
+              </div>
+            </div>
+          </div>
+          <div id="account-summary" class="account-summary-wrap"></div>
+        </div>
+        <div id="family-management"></div>
+        <div class="card">
+          <h3>Edit Profile & Password</h3>
+          <form id="user-profile-form" class="account-form">
+            <label class="form-field">
+              <span>Full Name</span>
+              <input type="text" id="profile-name" placeholder="Full Name" required />
+            </label>
+            <label class="form-field">
+              <span>Email Address</span>
+              <input type="email" id="profile-email" placeholder="Email Address" required />
+            </label>
+            <label class="form-field">
+              <span>Current Password <small class="muted">(only needed to change password)</small></span>
+              <input type="password" id="profile-current-password" placeholder="Enter current password"
+                autocomplete="current-password" />
+            </label>
+            <label class="form-field">
+              <span>New Password <small class="muted">(leave blank to keep current)</small></span>
+              <input type="password" id="profile-new-password" placeholder="At least 6 characters" minlength="6"
+                autocomplete="new-password" />
+            </label>
+            <button type="submit" class="btn btn-primary">Save Account Changes</button>
+          </form>
+        </div>
+      </section>
+
       <!-- SHOPPING LISTS -->
       <section id="tab-shopping" class="tab-panel">
         <div class="section-header">
-          <h1>🛒 Family Shopping Lists</h1>
+          <h1>Family Shopping Lists</h1>
           <form id="new-list-form" class="inline-form">
             <input type="text" id="new-list-title" placeholder="List title (e.g. Weekend BBQ)" required />
             <select id="new-list-type">
@@ -94,62 +240,20 @@
           </form>
         </div>
 
-        <div class="card" id="family-group-card">
-          <div class="section-header" style="margin-bottom:0.5rem">
-            <div>
-              <h3>👨‍👩‍👧‍👦 Family Group & Sharing</h3>
-              <p id="family-group-status" class="muted"></p>
-            </div>
-            <div class="inline-form">
-              <form id="create-family-form" class="inline-form">
-                <input type="text" id="new-family-name" placeholder="New group name" required />
-                <button type="submit" class="btn btn-outline btn-sm">Create Group</button>
-              </form>
-              <form id="join-family-form" class="inline-form">
-                <input type="text" id="join-family-code" placeholder="Invite code" required />
-                <button type="submit" class="btn btn-primary btn-sm">Join Group</button>
-              </form>
-            </div>
-          </div>
-        </div>
-
         <div id="shopping-lists-container" class="stack"></div>
       </section>
 
       <!-- REFRIGERATOR -->
       <section id="tab-fridge" class="tab-panel">
-        <div class="section-header">
-          <h1>❄️ Refrigerator & Pantry</h1>
-          <div class="inline-form">
-            <input type="text" id="fridge-search" placeholder="Search food..." />
-            <select id="fridge-category-filter">
-              <option value="">All Categories</option>
-            </select>
-          </div>
+        <div class="dashboard-header">
+          <h1>Refrigerator & Pantry</h1>
+          <button type="button" id="open-add-fridge-btn" class="btn btn-primary btn-sm dashboard-group-btn" onclick="openAddFridgeModal()">+ Add Food</button>
         </div>
-
-        <div class="card">
-          <h3>Add Food Item</h3>
-          <form id="add-fridge-form" class="grid-form">
-            <input type="text" id="f-name" placeholder="Food name" required />
-            <select id="f-category" required></select>
-            <input type="number" id="f-qty" placeholder="Qty" step="0.1" required />
-            <select id="f-unit" required></select>
-            <input type="date" id="f-exp" required />
-            <select id="f-loc">
-              <option value="Fridge">Fridge</option>
-              <option value="Freezer">Freezer</option>
-              <option value="Pantry">Pantry</option>
-            </select>
-            <button type="submit" class="btn btn-primary">Add to Fridge</button>
-          </form>
-        </div>
-
-        <div class="card">
-          <h3>📷 Receipt / Text Scanner (AI Bonus)</h3>
-          <p class="muted">Paste receipt lines (e.g. <code>Chicken Breast 500g</code>, <code>2 pcs Broccoli</code>) to auto-extract and add to fridge:</p>
-          <textarea id="receipt-input" rows="3" placeholder="Chicken Breast 500g&#10;Milk 1 L&#10;2 pcs Broccoli"></textarea>
-          <button id="parse-receipt-btn" class="btn btn-outline">Parse & Add to Fridge</button>
+        <div class="inline-form" style="margin-bottom:1rem">
+          <input type="text" id="fridge-search" placeholder="Search food..." />
+          <select id="fridge-category-filter">
+            <option value="">All Categories</option>
+          </select>
         </div>
 
         <div id="fridge-items-container" class="card-grid"></div>
@@ -157,63 +261,96 @@
 
       <!-- MEAL PLANNING -->
       <section id="tab-meals" class="tab-panel">
-        <div class="section-header">
-          <h1>📅 Meal Planning & Recipes</h1>
-          <button id="auto-shop-btn" class="btn btn-primary">Auto-Create Shopping List for Missing Ingredients</button>
+        <div class="dashboard-header">
+          <h1>Meal Planning & Recipes</h1>
         </div>
-        <div class="card">
-          <h3>Plan a Meal</h3>
-          <form id="add-meal-form" class="inline-form">
-            <input type="date" id="m-date" required />
-            <select id="m-type">
-              <option value="breakfast">Breakfast</option>
-              <option value="lunch">Lunch</option>
-              <option value="dinner">Dinner</option>
-            </select>
-            <select id="m-recipe"></select>
-            <button type="submit" class="btn btn-primary">Add to Plan</button>
-          </form>
+        <div class="meal-planning-actions">
+          <button type="button" id="open-add-meal-btn" class="btn btn-primary btn-sm dashboard-group-btn"
+            onclick="openAddMealModal()">+ Add Meal</button>
+          <button type="button" id="auto-shop-btn" class="btn btn-primary auto-shop-btn"
+            aria-label="Auto-create shopping list for missing ingredients"
+            title="Auto-create shopping list for missing ingredients">Auto-Create List</button>
         </div>
         <div id="meal-plans-container" class="card-grid"></div>
-        <h2>📖 Recipe Catalog</h2>
+        <h2>Recipe Catalog</h2>
         <div id="recipes-container" class="card-grid"></div>
-      </section>
 
-      <!-- AI SUGGESTIONS -->
-      <section id="tab-ai" class="tab-panel">
-        <div class="section-header">
-          <h1>🤖 Smart Dish Suggestions (AI Facade)</h1>
-          <button id="run-eval-btn" class="btn btn-outline">Run Qualitative Evaluation</button>
-        </div>
-        <div class="card">
-          <form id="ai-filter-form" class="inline-form">
-            <select id="ai-diet">
-              <option value="balanced">Balanced Diet</option>
-              <option value="high-protein">High-Protein</option>
-              <option value="low-carb">Low-Carb</option>
-              <option value="vegetarian">Vegetarian</option>
-            </select>
-            <input type="number" id="ai-calories" placeholder="Max Calories (e.g. 500)" />
-            <input type="text" id="ai-allergies" placeholder="Allergies (comma-separated)" />
-            <button type="submit" class="btn btn-primary">Suggest Dishes</button>
-          </form>
-        </div>
-        <div id="ai-eval-container" class="card hidden"></div>
-        <div id="ai-suggestions-container" class="stack"></div>
+        <section id="ai-suggestions-section" class="ai-section" aria-labelledby="ai-suggestions-heading">
+          <div class="section-header">
+            <h2 id="ai-suggestions-heading" style="margin:0">AI Dish Suggestions</h2>
+          </div>
+          <p class="muted ai-description">AI creates recipes from your fridge inventory and selected filters. Nutrition values are estimates.</p>
+          <div class="card ai-filter-card">
+            <form id="ai-filter-form" class="inline-form">
+              <select id="ai-diet">
+                <option value="balanced">Balanced Diet</option>
+                <option value="high-protein">High-Protein</option>
+                <option value="low-carb">Low-Carb</option>
+                <option value="vegetarian">Vegetarian</option>
+              </select>
+              <input type="number" id="ai-calories" placeholder="Max Calories (e.g. 500)" />
+              <input type="text" id="ai-allergies" placeholder="Allergies (comma-separated)" />
+              <button type="submit" class="btn btn-primary">Suggest Dishes</button>
+            </form>
+          </div>
+          <div id="ai-suggestions-container" class="stack"></div>
+        </section>
       </section>
 
       <!-- REPORTS -->
       <section id="tab-reports" class="tab-panel">
-        <h1>📈 Reports & Consumption Statistics</h1>
+        <div class="section-header reports-heading">
+          <h1>Reports & Consumption Statistics</h1>
+          <div id="reports-controls" class="reports-controls">
+            <label class="reports-period-field" for="reports-period">
+              <span>Report period</span>
+              <select id="reports-period" aria-label="Report period">
+                <option value="all_time" selected>All Time</option>
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+                <option value="yearly">Yearly</option>
+              </select>
+            </label>
+            <button type="button" id="reports-clear-btn" class="btn btn-outline">Clear</button>
+          </div>
+        </div>
+        <form id="reports-date-form" class="reports-date-form">
+          <label class="reports-date-field">
+            <span>From</span>
+            <span class="reports-date-control">
+              <span class="reports-date-display" aria-hidden="true"></span>
+              <input id="reports-date-from" type="date" />
+            </span>
+          </label>
+          <label class="reports-date-field">
+            <span>To</span>
+            <span class="reports-date-control">
+              <span class="reports-date-display" aria-hidden="true"></span>
+              <input id="reports-date-to" type="date" />
+            </span>
+          </label>
+          <button type="submit" class="btn btn-primary">Search Dates</button>
+          <button type="button" id="reports-date-clear-btn" class="btn btn-outline">Clear Dates</button>
+        </form>
         <div id="reports-summary" class="card-grid"></div>
         <div class="card">
-          <h3>Recent Food Activity Logs</h3>
-          <table class="data-table">
-            <thead>
-              <tr><th>Date</th><th>Item</th><th>Category</th><th>Quantity</th><th>Action</th></tr>
-            </thead>
-            <tbody id="reports-logs-body"></tbody>
-          </table>
+          <h3>Food Activity Logs</h3>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Item</th>
+                  <th>Category</th>
+                  <th>Quantity</th>
+                  <th>Action</th>
+                  <th>Performed By</th>
+                </tr>
+              </thead>
+              <tbody id="reports-logs-body"></tbody>
+            </table>
+          </div>
         </div>
       </section>
 
@@ -233,10 +370,22 @@
             </select>
             <button type="submit" class="btn btn-primary">Create User</button>
           </form>
-          <table class="data-table">
-            <thead><tr><th>ID</th><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Preferences</th><th>Action</th></tr></thead>
-            <tbody id="admin-users-body"></tbody>
-          </table>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Preferences</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="admin-users-body"></tbody>
+            </table>
+          </div>
         </div>
         <div class="card">
           <h3>Family Groups</h3>
@@ -245,16 +394,110 @@
             <input type="text" id="af-code" placeholder="Invite Code (optional)" />
             <button type="submit" class="btn btn-primary">Create Group</button>
           </form>
-          <table class="data-table">
-            <thead><tr><th>ID</th><th>Group Name</th><th>Invite Code</th><th>Members</th><th>Actions</th></tr></thead>
-            <tbody id="admin-families-body"></tbody>
-          </table>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Group Name</th>
+                  <th>Invite Code</th>
+                  <th>Members</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="admin-families-body"></tbody>
+            </table>
+          </div>
+          <div id="admin-family-requests"></div>
+        </div>
+        <div id="admin-family-members-card" class="card hidden">
+          <div class="section-header">
+            <h3 id="admin-family-members-title">Family Members</h3>
+            <button type="button" class="btn btn-outline btn-sm" onclick="closeAdminFamilyMembers()">Close</button>
+          </div>
+          <form id="admin-family-add-member-form" class="inline-form">
+            <input type="email" id="admin-family-member-email" placeholder="Registered user's email" required />
+            <select id="admin-family-member-role">
+              <option value="" selected disabled>Choose role</option>
+              <option value="homemaker">Homemaker</option>
+              <option value="family_member">Family Member</option>
+            </select>
+            <button type="submit" class="btn btn-primary">Add Member</button>
+          </form>
+          <div id="admin-family-members-list" class="stack"></div>
         </div>
       </section>
     </main>
+
+    <nav class="mobile-bottom-nav" aria-label="Quick navigation">
+      <button type="button" class="bottom-nav-btn active" data-tab="dashboard">
+        <span class="bottom-nav-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            <polyline points="9 22 9 12 15 12 15 22" />
+          </svg>
+        </span>
+        <span class="bottom-nav-label">Home</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="shopping">
+        <span class="bottom-nav-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+            stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="8" cy="21" r="1" />
+            <circle cx="19" cy="21" r="1" />
+            <path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12" />
+          </svg>
+        </span>
+        <span class="bottom-nav-label">Lists</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="fridge">
+        <span class="bottom-nav-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 6a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6Z" />
+            <path d="M5 10h14" />
+            <path d="M15 7v1" />
+            <path d="M15 14v2" />
+          </svg>
+        </span>
+        <span class="bottom-nav-label">Fridge</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="meals">
+        <span class="bottom-nav-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+            stroke-linecap="round" stroke-linejoin="round">
+            <rect width="18" height="18" x="3" y="4" rx="2" ry="2" />
+            <line x1="16" x2="16" y1="2" y2="6" />
+            <line x1="8" x2="8" y1="2" y2="6" />
+            <line x1="3" x2="21" y1="10" y2="10" />
+          </svg>
+        </span>
+        <span class="bottom-nav-label">Meals</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="app-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="app-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <h3 id="app-modal-title" class="modal-title"></h3>
+        <button type="button" id="app-modal-close" class="modal-close-btn" aria-label="Close dialog">✕</button>
+      </div>
+      <p id="app-modal-message" class="modal-message hidden"></p>
+      <form id="app-modal-form" class="modal-form">
+        <div id="app-modal-fields" class="modal-fields"></div>
+        <div class="modal-actions">
+          <button type="button" id="app-modal-cancel" class="btn btn-outline">Cancel</button>
+          <button type="submit" id="app-modal-submit" class="btn btn-primary">Save</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <div id="toast-container" class="toast-container"></div>
   <script src="app.js"></script>
 </body>
+
 </html>

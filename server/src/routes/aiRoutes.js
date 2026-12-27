@@ -5,22 +5,38 @@ const aiFacade = require('../services/AISuggestionFacade');
 const router = express.Router();
 router.use(authenticateToken);
 
+function sendGeminiError(res, error) {
+  const status = [429, 502, 503].includes(error.statusCode) ? error.statusCode : 502;
+  const message = error.statusCode
+    ? error.message
+    : 'Gemini request could not be completed. Check the server network and configuration.';
+  return res.status(status).json({ error: message });
+}
+
 router.post('/suggestions', async (req, res) => {
   const { allergies = [], diet = 'balanced', maxCalories = null } = req.body || {};
-  const suggestions = await aiFacade.suggestDishes({
-    familyId: req.user.familyId,
-    userId: req.user.id,
-    constraints: { allergies, diet, maxCalories }
-  });
-  res.json(suggestions);
+  try {
+    const suggestions = await aiFacade.suggestDishes({
+      familyId: req.user.familyId,
+      userId: req.user.id,
+      constraints: { allergies, diet, maxCalories }
+    });
+    return res.json(suggestions);
+  } catch (error) {
+    return sendGeminiError(res, error);
+  }
 });
 
 router.get('/evaluate', async (req, res) => {
-  const report = await aiFacade.evaluateSuggestions({
-    familyId: req.user.familyId,
-    userId: req.user.id
-  });
-  res.json(report);
+  try {
+    const report = await aiFacade.evaluateSuggestions({
+      familyId: req.user.familyId,
+      userId: req.user.id
+    });
+    return res.json(report);
+  } catch (error) {
+    return sendGeminiError(res, error);
+  }
 });
 
 router.post('/parse-receipt', (req, res) => {

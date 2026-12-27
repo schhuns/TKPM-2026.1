@@ -37,8 +37,16 @@ function authenticateToken(req, res, next) {
 
   jwt.verify(token, JWT_SECRET, (err, user) => {
     if (err) return res.status(403).json({ error: 'Invalid or expired token' });
-    const membership = get(`SELECT family_id FROM family_members WHERE user_id = ?`, [user.id]);
-    req.user = { ...user, familyId: membership ? membership.family_id : null };
+    const account = get(
+      `SELECT id, name, email, role, is_locked FROM users WHERE id = ?`,
+      [user.id]
+    );
+    if (!account) return res.status(401).json({ error: 'User account no longer exists' });
+    if (account.is_locked) return res.status(403).json({ error: 'Your account has been locked by an administrator.' });
+    const membership = account.role === 'admin'
+      ? null
+      : get(`SELECT family_id FROM family_members WHERE user_id = ?`, [user.id]);
+    req.user = { ...user, ...account, familyId: membership ? membership.family_id : null };
     next();
   });
 }

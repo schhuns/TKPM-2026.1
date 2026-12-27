@@ -61,6 +61,9 @@ router.put('/:id', (req, res) => {
   const id = Number(req.params.id);
   const list = get(`SELECT * FROM shopping_lists WHERE id = ?`, [id]);
   if (!list) return res.status(404).json({ error: 'Shopping list not found' });
+  if ((req.user.role === 'family_member' || req.user.role === 'member') && list.created_by !== req.user.id) {
+    return res.status(403).json({ error: 'Family members cannot modify homemaker shopping lists' });
+  }
 
   const { title, listType } = req.body;
   run(
@@ -71,11 +74,49 @@ router.put('/:id', (req, res) => {
 });
 
 router.delete('/:id', (req, res) => {
-  run(`DELETE FROM shopping_lists WHERE id = ?`, [Number(req.params.id)]);
+  const id = Number(req.params.id);
+  const list = get(`SELECT * FROM shopping_lists WHERE id = ?`, [id]);
+  if (!list) return res.status(404).json({ error: 'Shopping list not found' });
+  if ((req.user.role === 'family_member' || req.user.role === 'member') && list.created_by !== req.user.id) {
+    return res.status(403).json({ error: 'Family members cannot delete homemaker shopping lists' });
+  }
+  run(`DELETE FROM shopping_lists WHERE id = ?`, [id]);
   res.json({ message: 'Shopping list deleted' });
 });
 
+router.put('/items/:itemId', (req, res) => {
+  const itemId = Number(req.params.itemId);
+  const item = get(`SELECT * FROM shopping_list_items WHERE id = ?`, [itemId]);
+  if (!item) return res.status(404).json({ error: 'Item not found' });
+  const list = get(`SELECT * FROM shopping_lists WHERE id = ?`, [item.list_id]);
+  if (list && (req.user.role === 'family_member' || req.user.role === 'member') && list.created_by !== req.user.id) {
+    return res.status(403).json({ error: 'Family members cannot modify items in homemaker shopping lists' });
+  }
+
+  const { name, quantity, unit, category } = req.body || {};
+  const nextName = typeof name === 'string' && name.trim() ? name.trim() : item.name;
+  const nextQty = quantity !== undefined ? Number(quantity) : Number(item.quantity);
+  const nextUnit = typeof unit === 'string' && unit.trim() ? unit.trim() : item.unit;
+  const nextCategory = typeof category === 'string' && category.trim() ? category.trim() : item.category;
+
+  if (!Number.isFinite(nextQty) || nextQty <= 0) {
+    return res.status(400).json({ error: 'Quantity must be a positive number' });
+  }
+
+  run(
+    `UPDATE shopping_list_items SET name = ?, quantity = ?, unit = ?, category = ? WHERE id = ?`,
+    [nextName, nextQty, nextUnit, nextCategory, itemId]
+  );
+  res.json(get(`SELECT * FROM shopping_list_items WHERE id = ?`, [itemId]));
+});
+
 router.delete('/items/:itemId', (req, res) => {
+  const item = get(`SELECT * FROM shopping_list_items WHERE id = ?`, [Number(req.params.itemId)]);
+  if (!item) return res.status(404).json({ error: 'Item not found' });
+  const list = get(`SELECT * FROM shopping_lists WHERE id = ?`, [item.list_id]);
+  if (list && (req.user.role === 'family_member' || req.user.role === 'member') && list.created_by !== req.user.id) {
+    return res.status(403).json({ error: 'Family members cannot delete items from homemaker shopping lists' });
+  }
   run(`DELETE FROM shopping_list_items WHERE id = ?`, [Number(req.params.itemId)]);
   res.json({ message: 'Item deleted' });
 });

@@ -49,11 +49,11 @@ class FoodInventoryRepository {
     return get(`SELECT * FROM fridge_items WHERE id = ?`, [id]);
   }
 
-  create({ familyId, userId, name, category, quantity, unit, expirationDate, storageLocation = 'Fridge' }) {
+  create({ familyId, userId, name, note = '', category, quantity, unit, expirationDate, storageLocation = 'Fridge' }) {
     const id = run(
-      `INSERT INTO fridge_items (family_id, user_id, name, category, quantity, unit, expiration_date, storage_location)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [familyId || null, userId, name, category, quantity, unit, expirationDate, storageLocation]
+      `INSERT INTO fridge_items (family_id, user_id, name, note, category, quantity, unit, expiration_date, storage_location)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [familyId || null, userId, name, note, category, quantity, unit, expirationDate, storageLocation]
     );
     run(
       `INSERT INTO food_logs (family_id, user_id, item_name, category, quantity, unit, action_type)
@@ -63,7 +63,7 @@ class FoodInventoryRepository {
     return this.findById(id);
   }
 
-  adjustQuantity(id, usedQuantity, actionType = 'consumed') {
+  adjustQuantity(id, usedQuantity, actionType = 'consumed', performedByUserId) {
     const item = this.findById(id);
     if (!item) return null;
 
@@ -78,7 +78,7 @@ class FoodInventoryRepository {
     run(
       `INSERT INTO food_logs (family_id, user_id, item_name, category, quantity, unit, action_type)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [item.family_id, item.user_id, item.name, item.category, Math.min(item.quantity, usedQuantity), item.unit, actionType]
+      [item.family_id, performedByUserId ?? item.user_id, item.name, item.category, Math.min(item.quantity, usedQuantity), item.unit, actionType]
     );
 
     return this.findById(id);

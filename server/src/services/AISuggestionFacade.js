@@ -1,56 +1,120 @@
 const { all } = require('../db/database');
 const foodRepo = require('../repositories/FoodInventoryRepository');
+const geminiRecipeGenerator = require('./GeminiRecipeGenerator');
+const { convertQuantity, roundQuantity } = require('../utils/quantity');
 
 class AISuggestionFacade {
   /**
-   * Suggests dishes grounded strictly in actual refrigerator inventory.
-   * Avoids hallucinating ingredients by cross-checking every recipe ingredient
-   * against FoodInventoryRepository.
+   * Generates recipe candidates with Gemini, then checks every ingredient
+   * against actual refrigerator stock before calculating availability.
    */
   async suggestDishes({ familyId, userId, constraints = {} }) {
     const inventory = foodRepo.findByScope({ familyId, userId });
     const expiringItems = foodRepo.findExpiringSoon({ familyId, userId, days: 3 });
-    const expiringNames = new Set(expiringItems.map(i => i.name.toLowerCase()));
-    const inventoryMap = new Map(inventory.map(i => [i.name.toLowerCase(), i]));
+    const expiringIds = new Set(expiringItems.map(i => i.id));
+    const inventoryMap = new Map();
+    for (const item of inventory) {
+      const key = item.name.trim().toLowerCase();
+      const matchingItems = inventoryMap.get(key) || [];
+      matchingItems.push(item);
+      inventoryMap.set(key, matchingItems);
+    }
 
-    const recipes = all(`SELECT * FROM recipes`);
-    const allergies = (constraints.allergies || []).map(a => a.toLowerCase().trim()).filter(Boolean);
-    const preferredDiet = (constraints.diet || '').toLowerCase().trim();
+    const allergies = (Array.isArray(constraints.allergies) ? constraints.allergies : [])
+      .map(a => String(a).toLowerCase().trim()).filter(Boolean);
+    const preferredDiet = String(constraints.diet || '').toLowerCase().trim();
     const maxCalories = constraints.maxCalories ? Number(constraints.maxCalories) : null;
+    const recipes = await geminiRecipeGenerator.generateRecipes({
+      inventory,
+      expiringIds,
+      constraints: {
+        allergies,
+        diet: preferredDiet,
+        maxCalories: Number.isFinite(maxCalories) ? maxCalories : null
+      }
+    });
 
     const suggestions = recipes.map(recipe => {
-      const ingredients = JSON.parse(recipe.ingredients_json || '[]');
-      const tags = JSON.parse(recipe.dietary_tags || '[]').map(t => t.toLowerCase());
+      const ingredients = recipe.ingredients;
+      const tags = recipe.dietaryTags;
 
       const availableIngredients = [];
       const missingIngredients = [];
       const expiringUsed = [];
 
       let containsAllergen = false;
+      let ingredientCoverage = 0;
 
       for (const ing of ingredients) {
-        const key = ing.name.toLowerCase();
+        const key = ing.name.trim().toLowerCase();
         if (allergies.some(a => key.includes(a))) {
           containsAllergen = true;
         }
-        const inFridge = inventoryMap.get(key);
-        if (inFridge && inFridge.quantity > 0) {
+        const requiredQuantity = Number(ing.quantity);
+        const matchingItems = inventoryMap.get(key) || [];
+        const incompatibleStock = new Map();
+        let inFridgeQty = 0;
+        let expiringQty = 0;
+
+        for (const item of matchingItems) {
+          const itemQuantity = Number(item.quantity);
+          if (!Number.isFinite(itemQuantity) || itemQuantity <= 0) continue;
+
+          const convertedQuantity = convertQuantity(itemQuantity, item.unit, ing.unit);
+          if (convertedQuantity === null) {
+            const unit = String(item.unit || '').trim();
+            const stockForUnit = incompatibleStock.get(unit) || 0;
+            incompatibleStock.set(unit, stockForUnit + itemQuantity);
+            continue;
+          }
+
+          inFridgeQty += convertedQuantity;
+          if (expiringIds.has(item.id)) {
+            expiringQty += convertedQuantity;
+          }
+        }
+
+        const validRequirement = Number.isFinite(requiredQuantity) && requiredQuantity > 0;
+        const missingQuantity = validRequirement
+          ? Math.max(0, requiredQuantity - inFridgeQty)
+          : 0;
+        const sufficient = validRequirement && missingQuantity <= 0.000001;
+        const expiringSoon = expiringQty > 0;
+
+        if (validRequirement) {
+          ingredientCoverage += Math.min(inFridgeQty / requiredQuantity, 1);
+        }
+
+        if (inFridgeQty > 0) {
           availableIngredients.push({
             ...ing,
-            inFridgeQty: inFridge.quantity,
-            inFridgeUnit: inFridge.unit,
-            expiringSoon: expiringNames.has(key)
+            inFridgeQty: roundQuantity(inFridgeQty),
+            inFridgeUnit: ing.unit,
+            sufficient,
+            expiringSoon
           });
-          if (expiringNames.has(key)) {
-            expiringUsed.push(ing.name);
-          }
-        } else {
-          missingIngredients.push(ing);
+        }
+
+        if (expiringSoon) expiringUsed.push(ing.name);
+
+        if (missingQuantity > 0.000001) {
+          missingIngredients.push({
+            ...ing,
+            quantity: roundQuantity(missingQuantity),
+            requiredQuantity,
+            inFridgeQty: roundQuantity(inFridgeQty),
+            inFridgeUnit: ing.unit,
+            unitMismatch: incompatibleStock.size > 0,
+            incompatibleStock: Array.from(incompatibleStock, ([unit, quantity]) => ({
+              unit,
+              quantity: roundQuantity(quantity)
+            }))
+          });
         }
       }
 
       const feasibilityScore = ingredients.length > 0
-        ? Math.round((availableIngredients.length / ingredients.length) * 100)
+        ? Math.round((ingredientCoverage / ingredients.length) * 100)
         : 0;
 
       const wasteReductionScore = Math.min(100, expiringUsed.length * 40);
@@ -68,18 +132,19 @@ class AISuggestionFacade {
         : Math.round(feasibilityScore * 0.45 + wasteReductionScore * 0.35 + constraintAlignmentScore * 0.20);
 
       return {
-        recipeId: recipe.id,
+        recipeId: null,
         title: recipe.title,
         description: recipe.description,
-        prepTimeMins: recipe.prep_time_mins,
+        prepTimeMins: recipe.prepTimeMins,
         nutrition: {
           calories: recipe.calories,
           protein_g: recipe.protein_g,
           carbs_g: recipe.carbs_g,
           fat_g: recipe.fat_g,
-          source: 'USDA FoodData Central (Reference)'
+          source: 'Gemini estimate'
         },
         dietaryTags: tags,
+        ingredients,
         instructions: recipe.instructions,
         availableIngredients,
         missingIngredients,
@@ -100,8 +165,7 @@ class AISuggestionFacade {
   }
 
   /**
-   * Qualitative evaluation of AI suggestion quality against core criteria:
-   * feasibility, constraint alignment, waste reduction, and zero-hallucination.
+   * Qualitative evaluation of generated suggestions against stock and filters.
    */
   async evaluateSuggestions({ familyId, userId }) {
     const scenarios = [
@@ -132,14 +196,14 @@ class AISuggestionFacade {
           feasibility: `${top.scores.feasibility}%`,
           wasteReduction: `${top.scores.wasteReduction}% (${top.expiringUsed.length} expiring items used)`,
           constraintAlignment: `${top.scores.constraintAlignment}%`,
-          hallucinationCheck: 'PASS (100% grounded in FoodInventoryRepository)'
+          hallucinationCheck: 'PASS (ingredient availability compared against inventory)'
         } : null
       });
     }
 
     return {
       evaluatedAt: new Date().toISOString(),
-      nutritionDataSource: 'USDA FoodData Central (Standard Reference)',
+      nutritionDataSource: 'Gemini-generated estimates',
       scenarios: results
     };
   }

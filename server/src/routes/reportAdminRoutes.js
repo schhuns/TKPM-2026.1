@@ -2,48 +2,97 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { all, get, run } = require('../db/database');
 const { authenticateToken, requireRole, getMetrics } = require('../middleware/auth');
+const { approveJoinRequest, deleteFamilyGroup } = require('../utils/familyMembership');
 
 const router = express.Router();
 router.use(authenticateToken);
+
+function isValidReportDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsedDate = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === value;
+}
 
 // Reports & Statistics (accessible to all authenticated users for their family)
 router.get('/reports/summary', (req, res) => {
   const familyId = req.user.familyId || -1;
   const userId = req.user.id;
+  const hasDateRange = req.query.from !== undefined || req.query.to !== undefined;
+  let from = null;
+  let to = null;
+
+  if (hasDateRange) {
+    if (
+      typeof req.query.from !== 'string'
+      || typeof req.query.to !== 'string'
+      || !isValidReportDate(req.query.from)
+      || !isValidReportDate(req.query.to)
+    ) {
+      return res.status(400).json({ error: 'Provide valid start and end dates in YYYY-MM-DD format.' });
+    }
+    if (req.query.from > req.query.to) {
+      return res.status(400).json({ error: 'The start date must be on or before the end date.' });
+    }
+    from = req.query.from;
+    to = req.query.to;
+  }
+
+  const requestedPeriod = req.query.period;
+  let period = ['daily', 'weekly', 'monthly', 'yearly'].includes(requestedPeriod)
+    ? requestedPeriod
+    : 'all_time';
+  const periodDateFilter = {
+    daily: `AND date(fl.logged_at, 'localtime') = date('now', 'localtime')`,
+    weekly: `AND date(fl.logged_at, 'localtime') >= date('now', 'localtime', '-6 days', 'weekday 1')
+      AND date(fl.logged_at, 'localtime') < date('now', 'localtime', '-6 days', 'weekday 1', '+7 days')`,
+    monthly: `AND date(fl.logged_at, 'localtime') >= date('now', 'localtime', 'start of month')
+      AND date(fl.logged_at, 'localtime') < date('now', 'localtime', 'start of month', '+1 month')`,
+    yearly: `AND date(fl.logged_at, 'localtime') >= date('now', 'localtime', 'start of year')
+      AND date(fl.logged_at, 'localtime') < date('now', 'localtime', 'start of year', '+1 year')`
+  };
+  const dateFilter = from
+    ? `AND date(fl.logged_at, 'localtime') BETWEEN date(?) AND date(?)`
+    : periodDateFilter[period] || '';
+  const queryParams = from ? [familyId, userId, from, to] : [familyId, userId];
+  if (from) period = 'custom';
 
   const byAction = all(
-    `SELECT action_type, COUNT(*) as count, SUM(quantity) as total_qty
-     FROM food_logs
-     WHERE (family_id = ? OR user_id = ?)
-     GROUP BY action_type`,
-    [familyId, userId]
+    `SELECT fl.action_type, COUNT(*) as count, SUM(fl.quantity) as total_qty
+     FROM food_logs fl
+     WHERE (fl.family_id = ? OR fl.user_id = ?) ${dateFilter}
+     GROUP BY fl.action_type`,
+    queryParams
   );
 
   const byCategory = all(
-    `SELECT category, action_type, COUNT(*) as count, SUM(quantity) as total_qty
-     FROM food_logs
-     WHERE (family_id = ? OR user_id = ?)
-     GROUP BY category, action_type`,
-    [familyId, userId]
+    `SELECT fl.category, fl.action_type, COUNT(*) as count, SUM(fl.quantity) as total_qty
+     FROM food_logs fl
+     WHERE (fl.family_id = ? OR fl.user_id = ?) ${dateFilter}
+     GROUP BY fl.category, fl.action_type`,
+    queryParams
   );
 
-  const recentLogs = all(
-    `SELECT * FROM food_logs WHERE (family_id = ? OR user_id = ?) ORDER BY logged_at DESC LIMIT 20`,
-    [familyId, userId]
+  const activityLogs = all(
+    `SELECT fl.*, u.name as performed_by
+     FROM food_logs fl
+     LEFT JOIN users u ON u.id = fl.user_id
+     WHERE (fl.family_id = ? OR fl.user_id = ?) ${dateFilter}
+     ORDER BY fl.logged_at DESC`,
+    queryParams
   );
 
-  res.json({ byAction, byCategory, recentLogs });
+  res.json({ period, from, to, byAction, byCategory, activityLogs });
 });
 
 // Admin-only routes
 router.get('/admin/families', requireRole('admin'), (req, res) => {
   const groups = all(
     `SELECT fg.id, fg.name, fg.invite_code, fg.created_at,
-            COUNT(fm.user_id) as member_count,
+            COUNT(u.id) as member_count,
             GROUP_CONCAT(u.name, ', ') as members
      FROM family_groups fg
      LEFT JOIN family_members fm ON fg.id = fm.family_id
-     LEFT JOIN users u ON fm.user_id = u.id
+     LEFT JOIN users u ON fm.user_id = u.id AND u.role != 'admin'
      GROUP BY fg.id
      ORDER BY fg.id ASC`
   );
@@ -74,8 +123,123 @@ router.put('/admin/families/:id', requireRole('admin'), (req, res) => {
 });
 
 router.delete('/admin/families/:id', requireRole('admin'), (req, res) => {
-  run(`DELETE FROM family_groups WHERE id = ?`, [Number(req.params.id)]);
+  const id = Number(req.params.id);
+  const family = get(`SELECT id FROM family_groups WHERE id = ?`, [id]);
+  if (!family) return res.status(404).json({ error: 'Family group not found' });
+  deleteFamilyGroup(id);
   res.json({ message: 'Family group deleted' });
+});
+
+router.get('/admin/families/:id/members', requireRole('admin'), (req, res) => {
+  const familyId = Number(req.params.id);
+  const family = get(`SELECT id, name FROM family_groups WHERE id = ?`, [familyId]);
+  if (!family) return res.status(404).json({ error: 'Family group not found' });
+  const members = all(
+    `SELECT u.id, u.name, u.email, u.role, fm.joined_at
+     FROM family_members fm JOIN users u ON u.id = fm.user_id
+     WHERE fm.family_id = ? AND u.role != 'admin'
+     ORDER BY fm.joined_at ASC, u.name COLLATE NOCASE ASC`,
+    [familyId]
+  );
+  res.json({ family, members });
+});
+
+router.post('/admin/families/:id/members', requireRole('admin'), (req, res) => {
+  const familyId = Number(req.params.id);
+  const family = get(`SELECT id FROM family_groups WHERE id = ?`, [familyId]);
+  if (!family) return res.status(404).json({ error: 'Family group not found' });
+
+  const email = typeof req.body.email === 'string' ? req.body.email.trim() : '';
+  const role = req.body.role;
+  if (!email || !['homemaker', 'family_member'].includes(role)) {
+    return res.status(400).json({ error: 'Email and a valid family role are required' });
+  }
+  const user = get(`SELECT id, role FROM users WHERE LOWER(email) = LOWER(?)`, [email]);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  if (user.role === 'admin') {
+    return res.status(409).json({ error: 'Administrators oversee all families and are not family members' });
+  }
+  const membership = get(`SELECT family_id FROM family_members WHERE user_id = ?`, [user.id]);
+  if (membership) {
+    return res.status(409).json({
+      error: membership.family_id === familyId
+        ? 'User is already a member of this family'
+        : 'User must leave their current family before joining another'
+    });
+  }
+
+  run(`INSERT INTO family_members (family_id, user_id) VALUES (?, ?)`, [familyId, user.id]);
+  if (user.role !== 'admin') run(`UPDATE users SET role = ? WHERE id = ?`, [role, user.id]);
+  run(
+    `UPDATE family_join_requests
+     SET requested_role = ?, status = 'approved', approved_by = ?, updated_at = CURRENT_TIMESTAMP
+     WHERE family_id = ? AND user_id = ? AND status IN ('invited', 'pending')`,
+    [role, req.user.id, familyId, user.id]
+  );
+  res.status(201).json({ message: 'Family member added' });
+});
+
+router.delete('/admin/families/:familyId/members/:userId', requireRole('admin'), (req, res) => {
+  const familyId = Number(req.params.familyId);
+  const userId = Number(req.params.userId);
+  const membership = get(
+    `SELECT id FROM family_members WHERE family_id = ? AND user_id = ?`,
+    [familyId, userId]
+  );
+  if (!membership) return res.status(404).json({ error: 'Family member not found' });
+  run(`DELETE FROM family_members WHERE id = ?`, [membership.id]);
+  res.json({ message: 'Family member removed' });
+});
+
+router.get('/admin/family-join-requests', requireRole('admin'), (req, res) => {
+  res.json(all(
+    `SELECT r.id, r.family_id, r.user_id, r.requested_role, r.status, r.created_at,
+            u.name, u.email, fg.name AS family_name
+     FROM family_join_requests r
+     JOIN users u ON u.id = r.user_id
+     JOIN family_groups fg ON fg.id = r.family_id
+     WHERE r.status IN ('invited', 'pending') AND u.role != 'admin'
+     ORDER BY r.created_at ASC`
+  ));
+});
+
+router.post('/admin/family-join-requests/:id/approve', requireRole('admin'), (req, res) => {
+  const request = get(
+    `SELECT * FROM family_join_requests WHERE id = ? AND status IN ('invited', 'pending')`,
+    [Number(req.params.id)]
+  );
+  if (!request) return res.status(404).json({ error: 'Open family request not found' });
+  const requestedUser = get(`SELECT role FROM users WHERE id = ?`, [request.user_id]);
+  if (!requestedUser || requestedUser.role === 'admin') {
+    return res.status(409).json({ error: 'Administrators do not join family groups' });
+  }
+  if (!request.requested_role) {
+    const role = req.body.role;
+    if (!['homemaker', 'family_member'].includes(role)) {
+      return res.status(400).json({ error: 'Choose a role before approving this invitation' });
+    }
+    request.requested_role = role;
+    run(`UPDATE family_join_requests SET requested_role = ? WHERE id = ?`, [role, request.id]);
+  }
+  const membership = get(`SELECT family_id FROM family_members WHERE user_id = ?`, [request.user_id]);
+  if (membership && membership.family_id !== request.family_id) {
+    return res.status(409).json({ error: 'User must leave their current family before joining another' });
+  }
+  approveJoinRequest(request, req.user.id);
+  res.json({ message: 'Family request approved' });
+});
+
+router.post('/admin/family-join-requests/:id/reject', requireRole('admin'), (req, res) => {
+  const request = get(
+    `SELECT id FROM family_join_requests WHERE id = ? AND status IN ('invited', 'pending')`,
+    [Number(req.params.id)]
+  );
+  if (!request) return res.status(404).json({ error: 'Open family request not found' });
+  run(
+    `UPDATE family_join_requests SET status = 'rejected', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+    [request.id]
+  );
+  res.json({ message: 'Family request rejected' });
 });
 
 router.get('/admin/users', requireRole('admin'), (req, res) => {
@@ -112,6 +276,15 @@ router.put('/admin/users/:id', requireRole('admin'), (req, res) => {
   const nextPrefs = preferences !== undefined ? JSON.stringify(preferences) : user.preferences;
 
   run(`UPDATE users SET name = ?, email = ?, role = ?, preferences = ? WHERE id = ?`, [nextName, nextEmail, nextRole, nextPrefs, id]);
+  if (nextRole === 'admin') {
+    run(`DELETE FROM family_members WHERE user_id = ?`, [id]);
+    run(
+      `UPDATE family_join_requests
+       SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+       WHERE user_id = ? AND status IN ('invited', 'pending')`,
+      [id]
+    );
+  }
   res.json(get(`SELECT id, name, email, role, preferences, created_at FROM users WHERE id = ?`, [id]));
 });
 
@@ -129,6 +302,13 @@ router.patch('/admin/users/:id/lock', requireRole('admin'), (req, res) => {
 router.delete('/admin/users/:id', requireRole('admin'), (req, res) => {
   const id = Number(req.params.id);
   if (id === req.user.id) return res.status(400).json({ error: 'Cannot delete your own admin account' });
+  run(`DELETE FROM family_members WHERE user_id = ?`, [id]);
+  run(
+    `UPDATE family_join_requests
+     SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+     WHERE user_id = ? AND status IN ('invited', 'pending')`,
+    [id]
+  );
   run(`DELETE FROM users WHERE id = ?`, [id]);
   res.json({ message: 'User deleted' });
 });

@@ -6,6 +6,7 @@ const { metricsMiddleware } = require('./middleware/auth');
 const reminderService = require('./services/ExpirationReminderService');
 
 const authRoutes = require('./routes/authRoutes');
+const familyRoutes = require('./routes/familyRoutes');
 const fridgeRoutes = require('./routes/fridgeRoutes');
 const shoppingRoutes = require('./routes/shoppingRoutes');
 const mealRecipeRoutes = require('./routes/mealRecipeRoutes');
@@ -20,11 +21,12 @@ async function startServer() {
 
   const app = express();
   app.use(cors());
-  app.use(express.json());
+  app.use(express.json({ limit: '1mb' }));
   app.use(metricsMiddleware);
 
   // API Routes
   app.use('/api/auth', authRoutes);
+  app.use('/api/family', familyRoutes);
   app.use('/api/fridge', fridgeRoutes);
   app.use('/api/shopping-lists', shoppingRoutes);
   app.use('/api', mealRecipeRoutes);
