@@ -9,8 +9,8 @@ class AISuggestionFacade {
    * against actual refrigerator stock before calculating availability.
    */
   async suggestDishes({ familyId, userId, constraints = {} }) {
-    const inventory = foodRepo.findByScope({ familyId, userId });
-    const expiringItems = foodRepo.findExpiringSoon({ familyId, userId, days: 3 });
+    const inventory = await foodRepo.findByScope({ familyId, userId });
+    const expiringItems = await foodRepo.findExpiringSoon({ familyId, userId, days: 3 });
     const expiringIds = new Set(expiringItems.map(i => i.id));
     const inventoryMap = new Map();
     for (const item of inventory) {
@@ -274,12 +274,12 @@ class AISuggestionFacade {
    * Bonus AI Feature: Consumption forecasting to prompt early purchasing
    * and reduce food waste.
    */
-  forecastConsumption({ familyId, userId }) {
-    const inventory = foodRepo.findByScope({ familyId, userId });
-    const logs = all(
+  async forecastConsumption({ familyId, userId }) {
+    const inventory = await foodRepo.findByScope({ familyId, userId });
+    const logs = await all(
       `SELECT item_name, SUM(quantity) as total_consumed, COUNT(*) as events
        FROM food_logs
-       WHERE action_type = 'consumed' AND (family_id = ? OR user_id = ?)
+       WHERE action_type = 'consumed' AND (family_id = $1 OR user_id = $2)
        GROUP BY item_name`,
       [familyId || -1, userId]
     );

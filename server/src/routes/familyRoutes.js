@@ -1,60 +1,61 @@
-const express = require('express');
-const { all, get, run } = require('../db/database');
+const { all, get, run, transaction } = require('../db/database');
 const { authenticateToken } = require('../middleware/auth');
 const { approveJoinRequest, deleteFamilyGroup } = require('../utils/familyMembership');
+const { createRouter } = require('../utils/asyncRouter');
 
-const router = express.Router();
+const router = createRouter();
 const MEMBER_ROLES = ['homemaker', 'family_member'];
 router.use(authenticateToken);
 
-function currentFamily(userId) {
+async function currentFamily(userId) {
   return get(
     `SELECT fg.id, fg.name, fg.invite_code
      FROM family_groups fg
      JOIN family_members fm ON fm.family_id = fg.id
      JOIN users u ON u.id = fm.user_id
-     WHERE fm.user_id = ? AND u.role != 'admin'
+     WHERE fm.user_id = $1 AND u.role != 'admin'
      ORDER BY fm.joined_at ASC
      LIMIT 1`,
     [userId]
   );
 }
 
-function getJoinRequest(id) {
+async function getJoinRequest(id) {
   return get(
     `SELECT r.*, u.name, u.email, fg.name AS family_name
      FROM family_join_requests r
      JOIN users u ON u.id = r.user_id
      JOIN family_groups fg ON fg.id = r.family_id
-     WHERE r.id = ?`,
+     WHERE r.id = $1`,
     [id]
   );
 }
 
-function canManageFamily(req, familyId) {
+async function canManageFamily(req, familyId) {
   if (req.user.role === 'admin') return true;
-  return req.user.role === 'homemaker' && Boolean(get(
+  return req.user.role === 'homemaker' && Boolean(await get(
     `SELECT 1 FROM family_members
-     WHERE family_id = ? AND user_id = ?`,
+     WHERE family_id = $1 AND user_id = $2`,
     [familyId, req.user.id]
   ));
 }
 
-function familyMemberCount(familyId) {
-  return get(
+async function familyMemberCount(familyId) {
+  const result = await get(
     `SELECT COUNT(*) AS count
      FROM family_members fm
      JOIN users u ON u.id = fm.user_id
-     WHERE fm.family_id = ? AND u.role != 'admin'`,
+     WHERE fm.family_id = $1 AND u.role != 'admin'`,
     [familyId]
-  ).count;
+  );
+  return Number(result.count);
 }
 
 function validRole(role) {
   return MEMBER_ROLES.includes(role);
 }
 
-router.post('/join', (req, res) => {
+router.post('/join', async (req, res) => {
   const inviteCode = typeof req.body.inviteCode === 'string' ? req.body.inviteCode.trim().toUpperCase() : '';
   const requestedRole = req.body.role;
   if (!inviteCode) return res.status(400).json({ error: 'Invite code is required' });
@@ -65,19 +66,19 @@ router.post('/join', (req, res) => {
     return res.status(403).json({ error: 'Administrators oversee all families and do not join family groups' });
   }
 
-  const family = get(`SELECT id, name, invite_code FROM family_groups WHERE UPPER(invite_code) = ?`, [inviteCode]);
+  const family = await get(`SELECT id, name, invite_code FROM family_groups WHERE UPPER(invite_code) = $1`, [inviteCode]);
   if (!family) return res.status(404).json({ error: 'Invalid invite code' });
 
-  const current = currentFamily(req.user.id);
+  const current = await currentFamily(req.user.id);
   if (current) {
     return res.status(409).json({
       error: current.id === family.id ? 'You are already in this family' : 'Leave your current family before joining another'
     });
   }
 
-  const existingRequest = get(
+  const existingRequest = await get(
     `SELECT id, status FROM family_join_requests
-     WHERE family_id = ? AND user_id = ? AND status IN ('invited', 'pending')`,
+     WHERE family_id = $1 AND user_id = $2 AND status IN ('invited', 'pending')`,
     [family.id, req.user.id]
   );
   if (existingRequest) {
@@ -88,9 +89,9 @@ router.post('/join', (req, res) => {
     });
   }
 
-  const requestId = run(
+  const requestId = await run(
     `INSERT INTO family_join_requests (family_id, user_id, requested_role, requested_by, status)
-     VALUES (?, ?, ?, ?, 'pending')`,
+     VALUES ($1, $2, $3, $4, 'pending')`,
     [family.id, req.user.id, requestedRole, req.user.id]
   );
   res.status(202).json({
@@ -100,42 +101,42 @@ router.post('/join', (req, res) => {
   });
 });
 
-router.post('/invitations', (req, res) => {
-  const family = currentFamily(req.user.id);
+router.post('/invitations', async (req, res) => {
+  const family = await currentFamily(req.user.id);
   if (!family) return res.status(409).json({ error: 'Join or create a family before inviting someone' });
-  if (!canManageFamily(req, family.id)) {
+  if (!await canManageFamily(req, family.id)) {
     return res.status(403).json({ error: 'Only a homemaker in your family can invite people' });
   }
 
   const email = typeof req.body.email === 'string' ? req.body.email.trim() : '';
   if (!email) return res.status(400).json({ error: 'Email address is required' });
-  const invitee = get(`SELECT id, name, email, role FROM users WHERE LOWER(email) = LOWER(?)`, [email]);
+  const invitee = await get(`SELECT id, name, email, role FROM users WHERE LOWER(email) = LOWER($1)`, [email]);
   if (!invitee) return res.status(404).json({ error: 'No registered account uses that email address' });
   if (invitee.role === 'admin') {
     return res.status(409).json({ error: 'Administrators oversee all families and are not family members' });
   }
   if (invitee.id === req.user.id) return res.status(400).json({ error: 'You are already a member of this family' });
 
-  const existingMembership = get(`SELECT family_id FROM family_members WHERE user_id = ?`, [invitee.id]);
+  const existingMembership = await get(`SELECT family_id FROM family_members WHERE user_id = $1`, [invitee.id]);
   if (existingMembership?.family_id === family.id) {
     return res.status(409).json({ error: 'That person is already a member of this family' });
   }
-  const existingRequest = get(
+  const existingRequest = await get(
     `SELECT id FROM family_join_requests
-     WHERE family_id = ? AND user_id = ? AND status IN ('invited', 'pending')`,
+     WHERE family_id = $1 AND user_id = $2 AND status IN ('invited', 'pending')`,
     [family.id, invitee.id]
   );
   if (existingRequest) return res.status(409).json({ error: 'An invitation or join request is already open for that person' });
 
-  const invitationId = run(
+  const invitationId = await run(
     `INSERT INTO family_join_requests (family_id, user_id, requested_by, status)
-     VALUES (?, ?, ?, 'invited')`,
+     VALUES ($1, $2, $3, 'invited')`,
     [family.id, invitee.id, req.user.id]
   );
   res.status(201).json({ message: `Invitation sent to ${invitee.email}`, invitationId });
 });
 
-router.post('/invitations/:id/accept', (req, res) => {
+router.post('/invitations/:id/accept', async (req, res) => {
   if (req.user.role === 'admin') {
     return res.status(403).json({ error: 'Administrators oversee all families and do not join family groups' });
   }
@@ -144,104 +145,108 @@ router.post('/invitations/:id/accept', (req, res) => {
   if (!validRole(role)) {
     return res.status(400).json({ error: 'Choose Homemaker or Family Member as your role' });
   }
-  const invitation = getJoinRequest(id);
+  const invitation = await getJoinRequest(id);
   if (!invitation || invitation.user_id !== req.user.id || invitation.status !== 'invited') {
     return res.status(404).json({ error: 'Family invitation not found' });
   }
-  if (currentFamily(req.user.id)) {
+  if (await currentFamily(req.user.id)) {
     return res.status(409).json({ error: 'Leave your current family before accepting another invitation' });
   }
-  run(
+  await run(
     `UPDATE family_join_requests
-     SET requested_role = ?, status = 'pending', updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?`,
+     SET requested_role = $1, status = 'pending', updated_at = CURRENT_TIMESTAMP
+     WHERE id = $2`,
     [role, id]
   );
   res.status(202).json({ message: `Your request to join ${invitation.family_name} is waiting for a homemaker's approval` });
 });
 
-router.delete('/requests/:id', (req, res) => {
+router.delete('/requests/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const request = getJoinRequest(id);
+  const request = await getJoinRequest(id);
   if (!request || request.user_id !== req.user.id || !['invited', 'pending'].includes(request.status)) {
     return res.status(404).json({ error: 'Open family request not found' });
   }
-  run(
-    `UPDATE family_join_requests SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+  await run(
+    `UPDATE family_join_requests SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
     [id]
   );
   res.json({ message: 'Family request cancelled' });
 });
 
-router.post('/join-requests/:id/approve', (req, res) => {
-  const request = getJoinRequest(Number(req.params.id));
+router.post('/join-requests/:id/approve', async (req, res) => {
+  const request = await getJoinRequest(Number(req.params.id));
   if (!request || request.status !== 'pending') {
     return res.status(404).json({ error: 'Pending family request not found' });
   }
-  if (!canManageFamily(req, request.family_id)) {
+  if (!await canManageFamily(req, request.family_id)) {
     return res.status(403).json({ error: 'Only a homemaker in this family can approve join requests' });
   }
-  const membership = currentFamily(request.user_id);
+  const membership = await currentFamily(request.user_id);
   if (membership && membership.id !== request.family_id) {
     return res.status(409).json({ error: 'This person must leave their current family before joining another' });
   }
-  approveJoinRequest(request, req.user.id);
+  await approveJoinRequest(request, req.user.id);
   res.json({ message: `${request.name} joined ${request.family_name}` });
 });
 
-router.post('/join-requests/:id/reject', (req, res) => {
-  const request = getJoinRequest(Number(req.params.id));
+router.post('/join-requests/:id/reject', async (req, res) => {
+  const request = await getJoinRequest(Number(req.params.id));
   if (!request || request.status !== 'pending') {
     return res.status(404).json({ error: 'Pending family request not found' });
   }
-  if (!canManageFamily(req, request.family_id)) {
+  if (!await canManageFamily(req, request.family_id)) {
     return res.status(403).json({ error: 'Only a homemaker in this family can reject join requests' });
   }
-  run(
-    `UPDATE family_join_requests SET status = 'rejected', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+  await run(
+    `UPDATE family_join_requests SET status = 'rejected', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
     [request.id]
   );
   res.json({ message: `Request from ${request.name} rejected` });
 });
 
-router.delete('/members/:userId', (req, res) => {
+router.delete('/members/:userId', async (req, res) => {
   const targetId = Number(req.params.userId);
-  const family = currentFamily(req.user.id);
+  const family = await currentFamily(req.user.id);
   if (!family) return res.status(404).json({ error: 'You are not in a family' });
-  if (!canManageFamily(req, family.id)) {
+  if (!await canManageFamily(req, family.id)) {
     return res.status(403).json({ error: 'Only a homemaker in your family can remove members' });
   }
   if (targetId === req.user.id) {
     return res.status(400).json({ error: 'Use Leave Family to remove yourself' });
   }
-  const membership = get(
-    `SELECT id FROM family_members WHERE family_id = ? AND user_id = ?`,
+  const membership = await get(
+    `SELECT id FROM family_members WHERE family_id = $1 AND user_id = $2`,
     [family.id, targetId]
   );
   if (!membership) return res.status(404).json({ error: 'Family member not found' });
-  run(`DELETE FROM family_members WHERE id = ?`, [membership.id]);
+  await transaction(async ({ run: execute }) => {
+    await execute(`DELETE FROM family_members WHERE id = $1`, [membership.id]);
+  });
   res.json({ message: 'Family member removed' });
 });
 
-router.delete('/membership', (req, res) => {
-  const family = currentFamily(req.user.id);
+router.delete('/membership', async (req, res) => {
+  const family = await currentFamily(req.user.id);
   if (!family) return res.status(404).json({ error: 'You are not in a family' });
-  const memberCount = familyMemberCount(family.id);
+  const memberCount = await familyMemberCount(family.id);
   if (memberCount <= 1) {
     return res.status(409).json({ error: 'You are the only family member. Delete the family group instead.' });
   }
-  run(`DELETE FROM family_members WHERE family_id = ? AND user_id = ?`, [family.id, req.user.id]);
+  await transaction(async ({ run: execute }) => {
+    await execute(`DELETE FROM family_members WHERE family_id = $1 AND user_id = $2`, [family.id, req.user.id]);
+  });
   res.json({ message: `You left ${family.name}` });
 });
 
-router.delete('/', (req, res) => {
-  const family = currentFamily(req.user.id);
+router.delete('/', async (req, res) => {
+  const family = await currentFamily(req.user.id);
   if (!family) return res.status(404).json({ error: 'You are not in a family' });
-  const memberCount = familyMemberCount(family.id);
+  const memberCount = await familyMemberCount(family.id);
   if (memberCount !== 1) {
     return res.status(403).json({ error: 'A family group can only be deleted by its sole member' });
   }
-  deleteFamilyGroup(family.id);
+  await deleteFamilyGroup(family.id);
   res.json({ message: `Family group ${family.name} deleted` });
 });
 

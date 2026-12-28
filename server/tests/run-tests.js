@@ -1,7 +1,7 @@
 const assert = require('assert');
 const express = require('express');
 const jwt = require('jsonwebtoken');
-const { initDatabase, all, get, run } = require('../src/db/database');
+const { initDatabase, all, get, run, closeDatabase } = require('../src/db/database');
 const foodRepo = require('../src/repositories/FoodInventoryRepository');
 const aiFacade = require('../src/services/AISuggestionFacade');
 const reminderService = require('../src/services/ExpirationReminderService');
@@ -13,6 +13,7 @@ const familyRoutes = require('../src/routes/familyRoutes');
 const reportAdminRoutes = require('../src/routes/reportAdminRoutes');
 const { JWT_SECRET } = require('../src/middleware/auth');
 const { deleteFamilyGroup } = require('../src/utils/familyMembership');
+const { ensureCategory, ensureUnit } = require('../src/services/catalogService');
 
 function recipe(title, ingredients, overrides = {}) {
   return {
@@ -33,6 +34,23 @@ function recipe(title, ingredients, overrides = {}) {
 async function runTests() {
   console.log('Running Convenience Grocery System tests...');
   await initDatabase();
+
+  const postgresSchema = await all(
+    `SELECT table_name, column_name, data_type
+     FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND ((table_name = 'fridge_items' AND column_name IN ('category_id', 'unit_id', 'quantity', 'expiration_date'))
+         OR (table_name = 'meal_plans' AND column_name = 'plan_date')
+         OR (table_name = 'food_logs' AND column_name = 'logged_at'))`
+  );
+  assert(postgresSchema.some(column => column.table_name === 'fridge_items' && column.column_name === 'category_id'));
+  assert(postgresSchema.some(column => column.table_name === 'fridge_items' && column.column_name === 'unit_id'));
+  assert.strictEqual(postgresSchema.find(column => column.table_name === 'fridge_items' && column.column_name === 'quantity').data_type, 'numeric');
+  assert.strictEqual(postgresSchema.find(column => column.table_name === 'fridge_items' && column.column_name === 'expiration_date').data_type, 'date');
+  assert.strictEqual(postgresSchema.find(column => column.table_name === 'meal_plans' && column.column_name === 'plan_date').data_type, 'date');
+  assert.strictEqual(postgresSchema.find(column => column.table_name === 'food_logs' && column.column_name === 'logged_at').data_type, 'timestamp with time zone');
+  assert((await all(`SELECT table_name FROM information_schema.tables WHERE table_name = 'recipe_ingredients'`)).length === 1);
+  console.log('✓ PostgreSQL schema uses normalized references and native date/time/quantity types');
 
   const originalFetch = global.fetch;
   const originalApiKey = process.env.GEMINI_API_KEY;
@@ -89,15 +107,15 @@ async function runTests() {
     'Chicken Fried Rice',
     'Pan-Seared Salmon with Broccoli'
   ];
-  const remainingBundledRecipes = all(
-    `SELECT id FROM recipes WHERE created_by = 1 AND title IN (?, ?, ?, ?)`,
-    bundledRecipeTitles
+  const remainingBundledRecipes = await all(
+    `SELECT id FROM recipes WHERE created_by = 1 AND title = ANY($1)`,
+    [bundledRecipeTitles]
   );
   assert.strictEqual(remainingBundledRecipes.length, 0, 'Bundled demo recipes should be removed');
   console.log('✓ Bundled demo recipes are removed while initializing the database');
 
   // 1. Test that optional fridge item notes are saved independently of the name.
-  const notedItem = foodRepo.create({
+  const notedItem = await foodRepo.create({
     familyId: 1,
     userId: 1,
     name: 'Test Note Item',
@@ -111,7 +129,7 @@ async function runTests() {
     assert.strictEqual(notedItem.name, 'Test Note Item');
     assert.strictEqual(notedItem.note, 'Keep chilled');
   } finally {
-    foodRepo.delete(notedItem.id);
+    await foodRepo.delete(notedItem.id);
   }
   console.log('✓ Fridge item notes persist separately from food names');
 
@@ -136,7 +154,7 @@ async function runTests() {
       { name: milkName, quantity: 250, unit: 'ml' },
       { name: tomatoName, quantity: 500, unit: 'g' }
     ]) {
-      testItems.push(foodRepo.create({
+      testItems.push(await foodRepo.create({
         familyId: 1,
         userId: 1,
         ...stock,
@@ -177,9 +195,9 @@ async function runTests() {
     assert.deepStrictEqual(tomatoShortfall.incompatibleStock, [{ unit: 'g', quantity: 500 }]);
   } finally {
     for (const item of testItems) {
-      foodRepo.delete(item.id);
+      await foodRepo.delete(item.id);
     }
-    run(`DELETE FROM food_logs WHERE item_name IN (?, ?, ?)`, [riceName, milkName, tomatoName]);
+    await run(`DELETE FROM food_logs WHERE item_name = ANY($1)`, [[riceName, milkName, tomatoName]]);
   }
   console.log('✓ Gemini recipes are reconciled against stock quantities and compatible units');
 
@@ -215,6 +233,10 @@ async function runTests() {
   routeApp.use('/api/fridge', fridgeRoutes);
   routeApp.use('/api', mealRecipeRoutes);
   routeApp.use('/api', reportAdminRoutes);
+  routeApp.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    res.status(500).json({ error: 'Internal server error' });
+  });
   const routeServer = await new Promise(resolve => {
     const server = routeApp.listen(0, '127.0.0.1', () => resolve(server));
   });
@@ -262,37 +284,37 @@ async function runTests() {
       body: body === undefined ? undefined : JSON.stringify(body)
     }
   );
-  const createTestUser = (name, role) => {
-    const id = run(
-      `INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)`,
+  const createTestUser = async (name, role) => {
+    const id = await run(
+      `INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, $4)`,
       [name, `${name.toLowerCase().replace(/[^a-z0-9]/g, '')}@family-test.local`, 'test-hash', role]
     );
     familyTestUsers.push(id);
     return id;
   };
-  const createTestFamily = (name, code, ownerId) => {
-    const id = run(
-      `INSERT INTO family_groups (name, invite_code, created_by) VALUES (?, ?, ?)`,
+  const createTestFamily = async (name, code, ownerId) => {
+    const id = await run(
+      `INSERT INTO family_groups (name, invite_code, created_by) VALUES ($1, $2, $3)`,
       [name, code, ownerId]
     );
     familyTestGroups.push(id);
-    run(`INSERT INTO family_members (family_id, user_id) VALUES (?, ?)`, [id, ownerId]);
+    await run(`INSERT INTO family_members (family_id, user_id) VALUES ($1, $2)`, [id, ownerId]);
     return id;
   };
 
   try {
     reportTestUserName = `MealListUser${routeSuffix}`;
-    reportTestUserId = createTestUser(reportTestUserName, 'homemaker');
-    reportFamilyId = createTestFamily(
+    reportTestUserId = await createTestUser(reportTestUserName, 'homemaker');
+    reportFamilyId = await createTestFamily(
       `Report Test Family ${routeSuffix}`,
       `REPORT${routeSuffix}`,
       reportTestUserId
     );
     reportActorName = `ReportActor${routeSuffix}`;
-    reportActorId = createTestUser(reportActorName, 'family_member');
-    run(`INSERT INTO family_members (family_id, user_id) VALUES (?, ?)`, [reportFamilyId, reportActorId]);
+    reportActorId = await createTestUser(reportActorName, 'family_member');
+    await run(`INSERT INTO family_members (family_id, user_id) VALUES ($1, $2)`, [reportFamilyId, reportActorId]);
     routeToken = jwt.sign({ id: reportTestUserId, role: 'homemaker' }, JWT_SECRET);
-    routeStock = foodRepo.create({
+    routeStock = await foodRepo.create({
       familyId: reportFamilyId,
       userId: reportTestUserId,
       name: routeIngredientName,
@@ -301,7 +323,7 @@ async function runTests() {
       unit: 'g',
       expirationDate: '2099-01-01'
     });
-    reportActorStock = foodRepo.create({
+    reportActorStock = await foodRepo.create({
       familyId: reportFamilyId,
       userId: reportTestUserId,
       name: `Shared Family Item ${routeSuffix}`,
@@ -318,16 +340,18 @@ async function runTests() {
     assert.strictEqual(useResponse.status, 200);
     routeToken = jwt.sign({ id: reportTestUserId, role: 'homemaker' }, JWT_SECRET);
     oldReportItemName = `Old Activity ${routeSuffix}`;
-    run(
-      `INSERT INTO food_logs (family_id, user_id, item_name, category, quantity, unit, action_type, logged_at)
-       VALUES (NULL, ?, ?, 'Test', 1, 'pcs', 'wasted', '2000-01-01 12:00:00')`,
-      [reportTestUserId, oldReportItemName]
+    const testCategoryId = await ensureCategory('Test');
+    const testUnitId = await ensureUnit('pcs');
+    await run(
+      `INSERT INTO food_logs (family_id, user_id, item_name, category_id, quantity, unit_id, action_type, logged_at)
+       VALUES (NULL, $1, $2, $3, 1, $4, 'wasted', '2000-01-01T12:00:00Z')`,
+      [reportTestUserId, oldReportItemName, testCategoryId, testUnitId]
     );
     for (let index = 0; index < 25; index += 1) {
-      run(
-        `INSERT INTO food_logs (family_id, user_id, item_name, category, quantity, unit, action_type)
-         VALUES (NULL, ?, ?, 'Test', 1, 'pcs', 'consumed')`,
-        [reportTestUserId, `Period Activity ${index} ${routeSuffix}`]
+      await run(
+        `INSERT INTO food_logs (family_id, user_id, item_name, category_id, quantity, unit_id, action_type)
+         VALUES (NULL, $1, $2, $3, 1, $4, 'consumed')`,
+        [reportTestUserId, `Period Activity ${index} ${routeSuffix}`, testCategoryId, testUnitId]
       );
     }
 
@@ -399,6 +423,13 @@ async function runTests() {
     const catalogRecipe = catalog.find(item => item.id === savedRecipeId);
     assert.deepStrictEqual(catalogRecipe.instructions, ['Measure the flour.', 'Prepare the dish.']);
     assert(catalogRecipe.ingredients.some(item => item.name === addedRecipeIngredientName));
+    const storedIngredient = await get(
+      `SELECT ri.quantity::DOUBLE PRECISION AS quantity, u.abbreviation AS unit
+       FROM recipe_ingredients ri JOIN units u ON u.id = ri.unit_id
+       WHERE ri.recipe_id = $1 AND ri.name = $2`,
+      [savedRecipeId, addedRecipeIngredientName]
+    );
+    assert.deepStrictEqual(storedIngredient, { quantity: 2, unit: 'pcs' });
 
     const planResponse = await routeApi('/meal-plans', 'POST', {
       planDate: '2027-01-02',
@@ -447,57 +478,67 @@ async function runTests() {
     assert(shoppingResult.missingIngredients.some(item =>
       item.name === addedRecipeIngredientName && item.quantity === 2 && item.unit === 'pcs'
     ));
-    assert(all(
-      `SELECT id FROM shopping_list_items WHERE list_id = ? AND name = ? AND quantity = ? AND unit = ?`,
+    assert((await all(
+      `SELECT sli.id FROM shopping_list_items sli JOIN units u ON u.id = sli.unit_id
+       WHERE sli.list_id = $1 AND sli.name = $2 AND sli.quantity = $3 AND u.abbreviation = $4`,
       [firstCreatedList.id, routeIngredientName, 250, 'g']
-    ).length > 0);
-    assert(all(
-      `SELECT id FROM shopping_list_items WHERE list_id = ? AND name = ?`,
+    )).length > 0);
+    assert((await all(
+      `SELECT id FROM shopping_list_items WHERE list_id = $1 AND name = $2`,
       [firstCreatedList.id, addedRecipeIngredientName]
-    ).length > 0);
-    assert(all(
-      `SELECT id FROM shopping_list_items WHERE list_id = ? AND name = ?`,
+    )).length > 0);
+    assert((await all(
+      `SELECT id FROM shopping_list_items WHERE list_id = $1 AND name = $2`,
       [secondCreatedList.id, secondRecipeIngredientName]
-    ).length > 0);
-    assert.strictEqual(all(
-      `SELECT id FROM shopping_list_items WHERE list_id = ? AND name = ?`,
+    )).length > 0);
+    assert.strictEqual((await all(
+      `SELECT id FROM shopping_list_items WHERE list_id = $1 AND name = $2`,
       [firstCreatedList.id, secondRecipeIngredientName]
-    ).length, 0);
-    const listItemCounts = new Map(savedListIds.map(listId => [
+    )).length, 0);
+    const listItemCounts = new Map(await Promise.all(savedListIds.map(async listId => [
       listId,
-      all(`SELECT id FROM shopping_list_items WHERE list_id = ?`, [listId]).length
-    ]));
+      (await all(`SELECT id FROM shopping_list_items WHERE list_id = $1`, [listId])).length
+    ])));
     const duplicateResponse = await routeApi('/meal-plans/auto-shopping-list', 'POST', {});
     assert.strictEqual(duplicateResponse.status, 200);
     const duplicateResult = await duplicateResponse.json();
     assert.strictEqual(duplicateResult.alreadyExists, true);
     assert.strictEqual(duplicateResult.createdLists.length, 0);
     for (const listId of savedListIds) {
-      assert.strictEqual(all(
-        `SELECT id FROM shopping_lists WHERE id = ?`,
+      assert.strictEqual((await all(
+        `SELECT id FROM shopping_lists WHERE id = $1`,
         [listId]
-      ).length, 1);
-      assert.strictEqual(all(
-        `SELECT id FROM shopping_list_items WHERE list_id = ?`,
+      )).length, 1);
+      assert.strictEqual((await all(
+        `SELECT id FROM shopping_list_items WHERE list_id = $1`,
         [listId]
-      ).length, listItemCounts.get(listId));
+      )).length, listItemCounts.get(listId));
     }
+    const deleteRecipeResponse = await routeApi(`/recipes/${savedRecipeId}`, 'DELETE');
+    assert.strictEqual(deleteRecipeResponse.status, 200);
+    const preservedPlan = await get(`SELECT recipe_id, custom_title FROM meal_plans WHERE id = $1`, [savedPlanId]);
+    assert.strictEqual(preservedPlan.recipe_id, null);
+    assert.strictEqual(preservedPlan.custom_title, plannedDishTitle);
+    assert.strictEqual((await all(`SELECT id FROM recipe_ingredients WHERE recipe_id = $1`, [savedRecipeId])).length, 0);
+    savedRecipeId = null;
+    console.log('✓ Recipe deletion preserves planned meal titles and cascades normalized ingredients');
     console.log('✓ Auto-created shopping lists stay separate and do not duplicate');
 
     const familySuffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
-    const homemakerId = createTestUser(`Homemaker${familySuffix}`, 'homemaker');
-    const secondHomemakerId = createTestUser(`SecondHomemaker${familySuffix}`, 'homemaker');
-    const familyMemberId = createTestUser(`FamilyMember${familySuffix}`, 'family_member');
-    const invitedUserId = createTestUser(`InvitedUser${familySuffix}`, 'family_member');
-    const rejectedUserId = createTestUser(`RejectedUser${familySuffix}`, 'family_member');
-    const adminAddedUserId = createTestUser(`AdminAdded${familySuffix}`, 'family_member');
+    const homemakerId = await createTestUser(`Homemaker${familySuffix}`, 'homemaker');
+    const secondHomemakerId = await createTestUser(`SecondHomemaker${familySuffix}`, 'homemaker');
+    const familyMemberId = await createTestUser(`FamilyMember${familySuffix}`, 'family_member');
+    const invitedUserId = await createTestUser(`InvitedUser${familySuffix}`, 'family_member');
+    const rejectedUserId = await createTestUser(`RejectedUser${familySuffix}`, 'family_member');
+    const adminAddedUserId = await createTestUser(`AdminAdded${familySuffix}`, 'family_member');
     const familyCode = `FAMTEST${familySuffix}`;
-    const familyId = createTestFamily(`Family Test ${familySuffix}`, familyCode, homemakerId);
-    run(`INSERT INTO family_members (family_id, user_id) VALUES (?, ?)`, [familyId, secondHomemakerId]);
-    const otherFamilyId = createTestFamily(
+    const familyId = await createTestFamily(`Family Test ${familySuffix}`, familyCode, homemakerId);
+    await run(`INSERT INTO family_members (family_id, user_id) VALUES ($1, $2)`, [familyId, secondHomemakerId]);
+    const otherOwnerId = await createTestUser(`OtherHomemaker${familySuffix}`, 'homemaker');
+    const otherFamilyId = await createTestFamily(
       `Other Family Test ${familySuffix}`,
       `OTHERTEST${familySuffix}`,
-      createTestUser(`OtherHomemaker${familySuffix}`, 'homemaker')
+      otherOwnerId
     );
 
     let response = await familyApi(familyMemberId, '/family/join', 'POST', {
@@ -506,11 +547,11 @@ async function runTests() {
     });
     assert.strictEqual(response.status, 202, 'Joining by invite code must create a pending request');
     const joinRequestId = (await response.json()).requestId;
-    assert.strictEqual(all(`SELECT id FROM family_members WHERE family_id = ? AND user_id = ?`, [familyId, familyMemberId]).length, 0);
+    assert.strictEqual((await all(`SELECT id FROM family_members WHERE family_id = $1 AND user_id = $2`, [familyId, familyMemberId])).length, 0);
 
     response = await familyApi(secondHomemakerId, `/family/join-requests/${joinRequestId}/approve`, 'POST', {});
     assert.strictEqual(response.status, 200, 'Any homemaker in the requested family may approve');
-    assert.strictEqual(get(`SELECT role FROM users WHERE id = ?`, [familyMemberId]).role, 'homemaker');
+    assert.strictEqual((await get(`SELECT role FROM users WHERE id = $1`, [familyMemberId])).role, 'homemaker');
     response = await familyApi(familyMemberId, '/auth/me');
     assert.strictEqual((await response.json()).role, 'homemaker', 'Current role and membership must refresh from the database');
 
@@ -524,10 +565,10 @@ async function runTests() {
     const otherJoinRequestId = (await response.json()).requestId;
     response = await familyApi(secondHomemakerId, `/family/join-requests/${otherJoinRequestId}/approve`, 'POST', {});
     assert.strictEqual(response.status, 403, 'A homemaker from another family cannot approve the request');
-    const otherHomemakerId = all(
-      `SELECT user_id FROM family_members WHERE family_id = ? AND user_id != ?`,
+    const otherHomemakerId = (await all(
+      `SELECT user_id FROM family_members WHERE family_id = $1 AND user_id != $2`,
       [otherFamilyId, familyMemberId]
-    )[0].user_id;
+    ))[0].user_id;
     response = await familyApi(otherHomemakerId, `/family/join-requests/${otherJoinRequestId}/approve`, 'POST', {});
     assert.strictEqual(response.status, 200);
 
@@ -562,7 +603,7 @@ async function runTests() {
     const rejectedRequestId = (await response.json()).requestId;
     response = await familyApi(homemakerId, `/family/join-requests/${rejectedRequestId}/reject`, 'POST', {});
     assert.strictEqual(response.status, 200);
-    assert.strictEqual(all(`SELECT id FROM family_members WHERE user_id = ? AND family_id = ?`, [rejectedUserId, familyId]).length, 0);
+    assert.strictEqual((await all(`SELECT id FROM family_members WHERE user_id = $1 AND family_id = $2`, [rejectedUserId, familyId])).length, 0);
 
     response = await familyApi(homemakerId, '/family', 'DELETE');
     assert.strictEqual(response.status, 403, 'A family with multiple members cannot be deleted by a homemaker');
@@ -572,10 +613,10 @@ async function runTests() {
       role: 'homemaker'
     });
     assert.strictEqual(response.status, 201, 'Admins may add members directly to any family');
-    assert.strictEqual(get(`SELECT role FROM users WHERE id = ?`, [adminAddedUserId]).role, 'homemaker');
+    assert.strictEqual((await get(`SELECT role FROM users WHERE id = $1`, [adminAddedUserId])).role, 'homemaker');
     response = await familyApi(3, `/admin/families/${otherFamilyId}/members/${adminAddedUserId}`, 'DELETE');
     assert.strictEqual(response.status, 200, 'Admins may remove members from any family');
-    const adminApprovalUserId = createTestUser(`AdminApproval${familySuffix}`, 'family_member');
+    const adminApprovalUserId = await createTestUser(`AdminApproval${familySuffix}`, 'family_member');
     response = await familyApi(adminApprovalUserId, '/family/join', 'POST', {
       inviteCode: `OTHERTEST${familySuffix}`,
       role: 'family_member'
@@ -585,19 +626,19 @@ async function runTests() {
     response = await familyApi(3, `/admin/family-join-requests/${adminRequestId}/approve`, 'POST', {});
     assert.strictEqual(response.status, 200, 'Admins may approve join requests for any family');
     assert.strictEqual(
-      all(`SELECT id FROM family_members WHERE family_id = ? AND user_id = ?`, [otherFamilyId, adminApprovalUserId]).length,
+      (await all(`SELECT id FROM family_members WHERE family_id = $1 AND user_id = $2`, [otherFamilyId, adminApprovalUserId])).length,
       1
     );
     response = await familyApi(3, `/admin/families/${otherFamilyId}`, 'DELETE');
     assert.strictEqual(response.status, 200, 'Admins may delete a family regardless of member count');
 
-    const adminFamilyOwnerId = createTestUser(`AdminFamilyOwner${familySuffix}`, 'homemaker');
-    const adminFamilyId = createTestFamily(
+    const adminFamilyOwnerId = await createTestUser(`AdminFamilyOwner${familySuffix}`, 'homemaker');
+    const adminFamilyId = await createTestFamily(
       `Admin Separation Test ${familySuffix}`,
       `ADMINFAM${familySuffix}`,
       adminFamilyOwnerId
     );
-    run(`INSERT INTO family_members (family_id, user_id) VALUES (?, 3)`, [adminFamilyId]);
+    await run(`INSERT INTO family_members (family_id, user_id) VALUES ($1, 3)`, [adminFamilyId]);
     response = await familyApi(3, '/auth/me');
     const adminProfile = await response.json();
     assert.strictEqual(adminProfile.family, null, 'Admin accounts do not have a family membership');
@@ -615,83 +656,126 @@ async function runTests() {
       role: 'family_member'
     });
     assert.strictEqual(response.status, 403, 'Admins oversee families rather than joining them');
-    const promotedAdminId = createTestUser(`PromotedAdmin${familySuffix}`, 'family_member');
-    run(`INSERT INTO family_members (family_id, user_id) VALUES (?, ?)`, [adminFamilyId, promotedAdminId]);
-    const promotedAdmin = get(`SELECT name, email FROM users WHERE id = ?`, [promotedAdminId]);
+    const promotedAdminId = await createTestUser(`PromotedAdmin${familySuffix}`, 'family_member');
+    await run(`INSERT INTO family_members (family_id, user_id) VALUES ($1, $2)`, [adminFamilyId, promotedAdminId]);
+    const promotedAdmin = await get(`SELECT name, email FROM users WHERE id = $1`, [promotedAdminId]);
     response = await familyApi(3, `/admin/users/${promotedAdminId}`, 'PUT', {
       ...promotedAdmin,
       role: 'admin'
     });
     assert.strictEqual(response.status, 200);
     assert.strictEqual(
-      all(`SELECT id FROM family_members WHERE user_id = ?`, [promotedAdminId]).length,
+      (await all(`SELECT id FROM family_members WHERE user_id = $1`, [promotedAdminId])).length,
       0,
       'Promoting an account to administrator removes its family membership'
     );
 
-    const singletonId = createTestUser(`Singleton${familySuffix}`, 'family_member');
-    const singletonFamilyId = createTestFamily(
+    const singletonId = await createTestUser(`Singleton${familySuffix}`, 'family_member');
+    const singletonFamilyId = await createTestFamily(
       `Singleton Family ${familySuffix}`,
       `SINGLE${familySuffix}`,
       singletonId
     );
-    const singletonFridgeId = run(
-      `INSERT INTO fridge_items (family_id, user_id, name, category, quantity, unit, expiration_date)
-       VALUES (?, ?, ?, 'Test', 1, 'pcs', '2099-01-01')`,
-      [singletonFamilyId, singletonId, `Singleton item ${familySuffix}`]
+    const singletonCategoryId = await ensureCategory('Test');
+    const singletonUnitId = await ensureUnit('pcs');
+    const singletonFridgeId = await run(
+      `INSERT INTO fridge_items (family_id, user_id, name, category_id, quantity, unit_id, expiration_date)
+       VALUES ($1, $2, $3, $4, 1, $5, '2099-01-01')`,
+      [singletonFamilyId, singletonId, `Singleton item ${familySuffix}`, singletonCategoryId, singletonUnitId]
     );
-    const singletonListId = run(
-      `INSERT INTO shopping_lists (family_id, created_by, title) VALUES (?, ?, ?)`,
+    const singletonListId = await run(
+      `INSERT INTO shopping_lists (family_id, created_by, title) VALUES ($1, $2, $3)`,
       [singletonFamilyId, singletonId, `Singleton list ${familySuffix}`]
     );
-    run(
-      `INSERT INTO shopping_list_items (list_id, name, category) VALUES (?, ?, 'Test')`,
-      [singletonListId, `Singleton list item ${familySuffix}`]
+    await run(
+      `INSERT INTO shopping_list_items (list_id, name, category_id, unit_id) VALUES ($1, $2, $3, $4)`,
+      [singletonListId, `Singleton list item ${familySuffix}`, singletonCategoryId, singletonUnitId]
     );
-    const singletonPlanId = run(
-      `INSERT INTO meal_plans (family_id, user_id, plan_date, meal_type) VALUES (?, ?, '2027-01-01', 'dinner')`,
+    const singletonPlanId = await run(
+      `INSERT INTO meal_plans (family_id, user_id, plan_date, meal_type) VALUES ($1, $2, '2027-01-01', 'dinner')`,
       [singletonFamilyId, singletonId]
     );
     response = await familyApi(singletonId, '/family', 'DELETE');
     assert.strictEqual(response.status, 200, 'A family’s sole member may delete the family group');
-    assert.strictEqual(get(`SELECT id FROM family_groups WHERE id = ?`, [singletonFamilyId]), null);
-    assert.strictEqual(get(`SELECT id FROM fridge_items WHERE id = ?`, [singletonFridgeId]), null);
-    assert.strictEqual(get(`SELECT id FROM shopping_lists WHERE id = ?`, [singletonListId]), null);
-    assert.strictEqual(get(`SELECT id FROM shopping_list_items WHERE list_id = ?`, [singletonListId]), null);
-    assert.strictEqual(get(`SELECT id FROM meal_plans WHERE id = ?`, [singletonPlanId]), null);
-    const singletonHomemakerId = createTestUser(`SingletonHomemaker${familySuffix}`, 'homemaker');
-    const singletonHomemakerFamilyId = createTestFamily(
+    assert.strictEqual(await get(`SELECT id FROM family_groups WHERE id = $1`, [singletonFamilyId]), null);
+    assert.strictEqual(await get(`SELECT id FROM fridge_items WHERE id = $1`, [singletonFridgeId]), null);
+    assert.strictEqual(await get(`SELECT id FROM shopping_lists WHERE id = $1`, [singletonListId]), null);
+    assert.strictEqual(await get(`SELECT id FROM shopping_list_items WHERE list_id = $1`, [singletonListId]), null);
+    assert.strictEqual(await get(`SELECT id FROM meal_plans WHERE id = $1`, [singletonPlanId]), null);
+    const singletonHomemakerId = await createTestUser(`SingletonHomemaker${familySuffix}`, 'homemaker');
+    const singletonHomemakerFamilyId = await createTestFamily(
       `Singleton Homemaker Family ${familySuffix}`,
       `SINGLEHOME${familySuffix}`,
       singletonHomemakerId
     );
     response = await familyApi(singletonHomemakerId, '/family', 'DELETE');
     assert.strictEqual(response.status, 200, 'A sole homemaker may delete the family group');
-    assert.strictEqual(get(`SELECT id FROM family_groups WHERE id = ?`, [singletonHomemakerFamilyId]), null);
+    assert.strictEqual(await get(`SELECT id FROM family_groups WHERE id = $1`, [singletonHomemakerFamilyId]), null);
     console.log('✓ Family join approval, invitations, member changes, and admin controls');
+
+    const deletableUserId = await createTestUser(`CascadeUser${familySuffix}`, 'homemaker');
+    const deletableFamilyId = await createTestFamily(
+      `Cascade Family ${familySuffix}`,
+      `CASCADE${familySuffix}`,
+      deletableUserId
+    );
+    const deletableFridgeItem = await foodRepo.create({
+      familyId: deletableFamilyId,
+      userId: deletableUserId,
+      name: `Cascade Food ${familySuffix}`,
+      category: 'Test',
+      quantity: 1,
+      unit: 'pcs',
+      expirationDate: '2099-01-01'
+    });
+    const deletableListId = await run(
+      `INSERT INTO shopping_lists (family_id, created_by, title) VALUES ($1, $2, $3)`,
+      [deletableFamilyId, deletableUserId, `Cascade List ${familySuffix}`]
+    );
+    const deletablePlanId = await run(
+      `INSERT INTO meal_plans (family_id, user_id, plan_date, meal_type) VALUES ($1, $2, '2027-01-01', 'dinner')`,
+      [deletableFamilyId, deletableUserId]
+    );
+    const deletableRecipeId = await run(
+      `INSERT INTO recipes (title, instructions, created_by) VALUES ($1, 'Cook it.', $2)`,
+      [`Cascade Recipe ${familySuffix}`, deletableUserId]
+    );
+    await run(
+      `INSERT INTO recipe_ingredients (recipe_id, name, quantity, unit_id) VALUES ($1, 'Test', 1, $2)`,
+      [deletableRecipeId, singletonUnitId]
+    );
+    response = await familyApi(3, `/admin/users/${deletableUserId}`, 'DELETE');
+    assert.strictEqual(response.status, 200, 'Deleting a user with dependent records must succeed');
+    assert.strictEqual(await get(`SELECT id FROM users WHERE id = $1`, [deletableUserId]), null);
+    assert.strictEqual(await get(`SELECT id FROM family_members WHERE user_id = $1`, [deletableUserId]), null);
+    assert.strictEqual(await get(`SELECT id FROM fridge_items WHERE id = $1`, [deletableFridgeItem.id]), null);
+    assert.strictEqual(await get(`SELECT id FROM shopping_lists WHERE id = $1`, [deletableListId]), null);
+    assert.strictEqual(await get(`SELECT id FROM meal_plans WHERE id = $1`, [deletablePlanId]), null);
+    assert.strictEqual((await get(`SELECT created_by FROM recipes WHERE id = $1`, [deletableRecipeId])).created_by, null);
+    await run(`DELETE FROM recipes WHERE id = $1`, [deletableRecipeId]);
+    console.log('✓ User deletion respects dependent records and preserves authored recipes');
   } finally {
     if (routeStock) {
-      foodRepo.delete(routeStock.id);
+      await foodRepo.delete(routeStock.id);
     }
-    if (reportActorStock) foodRepo.delete(reportActorStock.id);
-    if (reportFamilyId) run(`DELETE FROM food_logs WHERE family_id = ?`, [reportFamilyId]);
-    if (reportTestUserId) run(`DELETE FROM food_logs WHERE user_id = ?`, [reportTestUserId]);
-    if (reportActorId) run(`DELETE FROM food_logs WHERE user_id = ?`, [reportActorId]);
-    if (savedPlanId) run(`DELETE FROM meal_plans WHERE id = ?`, [savedPlanId]);
-    if (secondSavedPlanId) run(`DELETE FROM meal_plans WHERE id = ?`, [secondSavedPlanId]);
+    if (reportActorStock) await foodRepo.delete(reportActorStock.id);
+    if (reportFamilyId) await run(`DELETE FROM food_logs WHERE family_id = $1`, [reportFamilyId]);
+    if (reportTestUserId) await run(`DELETE FROM food_logs WHERE user_id = $1`, [reportTestUserId]);
+    if (reportActorId) await run(`DELETE FROM food_logs WHERE user_id = $1`, [reportActorId]);
+    if (savedPlanId) await run(`DELETE FROM meal_plans WHERE id = $1`, [savedPlanId]);
+    if (secondSavedPlanId) await run(`DELETE FROM meal_plans WHERE id = $1`, [secondSavedPlanId]);
     for (const listId of savedListIds) {
-      run(`DELETE FROM shopping_list_items WHERE list_id = ?`, [listId]);
-      run(`DELETE FROM shopping_lists WHERE id = ?`, [listId]);
+      await run(`DELETE FROM shopping_lists WHERE id = $1`, [listId]);
     }
-    if (savedRecipeId) run(`DELETE FROM recipes WHERE id = ?`, [savedRecipeId]);
-    if (secondSavedRecipeId) run(`DELETE FROM recipes WHERE id = ?`, [secondSavedRecipeId]);
+    if (savedRecipeId) await run(`DELETE FROM recipes WHERE id = $1`, [savedRecipeId]);
+    if (secondSavedRecipeId) await run(`DELETE FROM recipes WHERE id = $1`, [secondSavedRecipeId]);
     for (const familyId of familyTestGroups) {
-      deleteFamilyGroup(familyId);
+      await deleteFamilyGroup(familyId);
     }
     if (familyTestUsers.length) {
-      run(
-        `DELETE FROM users WHERE id IN (${familyTestUsers.map(() => '?').join(', ')})`,
-        familyTestUsers
+      await run(
+        `DELETE FROM users WHERE id = ANY($1)`,
+        [familyTestUsers]
       );
     }
     await new Promise((resolve, reject) => {
@@ -702,7 +786,7 @@ async function runTests() {
   // 3. Test FoodInventoryRepository & 3-day expiration alerts with controlled data.
   const expiringDate = new Date();
   expiringDate.setDate(expiringDate.getDate() + 2);
-  const expiringItem = foodRepo.create({
+  const expiringItem = await foodRepo.create({
     familyId: 1,
     userId: 1,
     name: `Expiry Test ${suffix}`,
@@ -712,12 +796,12 @@ async function runTests() {
     expirationDate: expiringDate.toISOString().split('T')[0]
   });
   try {
-    const alerts = reminderService.getExpirationAlerts({ familyId: 1, userId: 1 });
+    const alerts = await reminderService.getExpirationAlerts({ familyId: 1, userId: 1 });
     assert(alerts.some(alert => alert.id === expiringItem.id), 'Expected the controlled test item to trigger an expiry alert');
     console.log('✓ Expiration alerts include items expiring within 3 days');
   } finally {
-    foodRepo.delete(expiringItem.id);
-    run(`DELETE FROM food_logs WHERE item_name = ?`, [expiringItem.name]);
+    await foodRepo.delete(expiringItem.id);
+    await run(`DELETE FROM food_logs WHERE item_name = $1`, [expiringItem.name]);
   }
 
   // 4. Test server-side Gemini configuration and provider error handling.
@@ -784,7 +868,7 @@ async function runTests() {
   console.log('✓ Bonus Receipt OCR Parser passed');
 
   // 8. Test Bonus Consumption Forecasting.
-  const forecasts = aiFacade.forecastConsumption({ familyId: 1, userId: 1 });
+  const forecasts = await aiFacade.forecastConsumption({ familyId: 1, userId: 1 });
   assert(Array.isArray(forecasts), 'Forecasts should return an array');
   console.log(`✓ Bonus Consumption Forecasting passed (${forecasts.length} restock alerts)`);
 
@@ -800,5 +884,5 @@ async function runTests() {
 
 runTests().catch(err => {
   console.error('Test failed:', err);
-  process.exit(1);
-});
+  process.exitCode = 1;
+}).finally(() => closeDatabase());

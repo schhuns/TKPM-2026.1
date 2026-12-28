@@ -17,7 +17,7 @@ const PORT = process.env.PORT || 3000;
 
 async function startServer() {
   await initDatabase();
-  reminderService.runReminderSweep();
+  await reminderService.runReminderSweep();
 
   const app = express();
   app.use(cors());
@@ -42,6 +42,11 @@ async function startServer() {
   app.get('*', (req, res) => {
     res.sendFile(path.join(__dirname, '../../public/index.html'));
   });
+  app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    console.error('Request failed:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  });
 
   const server = app.listen(PORT, () => {
     console.log(`Convenience Grocery System running at http://localhost:${PORT}`);
@@ -50,7 +55,9 @@ async function startServer() {
   // Periodic expiration reminder sweep every 60 seconds
   setInterval(() => {
     try {
-      reminderService.runReminderSweep();
+      reminderService.runReminderSweep().catch(err => {
+        console.error('Reminder sweep error:', err);
+      });
     } catch (err) {
       console.error('Reminder sweep error:', err);
     }

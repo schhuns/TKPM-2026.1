@@ -1,16 +1,17 @@
-const express = require('express');
 const { all, get, run } = require('../db/database');
 const { authenticateToken } = require('../middleware/auth');
 const foodRepo = require('../repositories/FoodInventoryRepository');
 const reminderService = require('../services/ExpirationReminderService');
+const { ensureCategory, ensureUnit } = require('../services/catalogService');
+const { createRouter } = require('../utils/asyncRouter');
 
-const router = express.Router();
+const router = createRouter();
 
 router.use(authenticateToken);
 
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   const { search = '', category = '' } = req.query;
-  const items = foodRepo.findByScope({
+  const items = await foodRepo.findByScope({
     familyId: req.user.familyId,
     userId: req.user.id,
     search,
@@ -19,21 +20,21 @@ router.get('/', (req, res) => {
   res.json(items);
 });
 
-router.get('/alerts', (req, res) => {
-  const alerts = reminderService.getExpirationAlerts({
+router.get('/alerts', async (req, res) => {
+  const alerts = await reminderService.getExpirationAlerts({
     familyId: req.user.familyId,
     userId: req.user.id
   });
   res.json(alerts);
 });
 
-router.get('/catalogs', (req, res) => {
-  const categories = all(`SELECT * FROM food_categories ORDER BY name ASC`);
-  const units = all(`SELECT * FROM units ORDER BY name ASC`);
+router.get('/catalogs', async (req, res) => {
+  const categories = await all(`SELECT * FROM food_categories ORDER BY name ASC`);
+  const units = await all(`SELECT * FROM units ORDER BY name ASC`);
   res.json({ categories, units });
 });
 
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const { name, category, quantity, unit, expirationDate, storageLocation } = req.body;
   const note = typeof req.body.note === 'string' ? req.body.note.trim() : '';
   if (!name || !category || !quantity || !unit || !expirationDate) {
@@ -42,7 +43,7 @@ router.post('/', (req, res) => {
   if (note.length > 255) {
     return res.status(400).json({ error: 'Food item note must be 255 characters or fewer' });
   }
-  const item = foodRepo.create({
+  const item = await foodRepo.create({
     familyId: req.user.familyId,
     userId: req.user.id,
     name,
@@ -56,12 +57,12 @@ router.post('/', (req, res) => {
   res.status(201).json(item);
 });
 
-router.put('/:id', (req, res) => {
+router.put('/:id', async (req, res) => {
   if (req.user.role === 'family_member' || req.user.role === 'member') {
     return res.status(403).json({ error: 'Family members cannot edit fridge items' });
   }
   const id = Number(req.params.id);
-  const existing = get(`SELECT * FROM fridge_items WHERE id = ?`, [id]);
+  const existing = await foodRepo.findById(id);
   if (!existing) return res.status(404).json({ error: 'Food item not found' });
 
   const name = typeof req.body.name === 'string' && req.body.name.trim() ? req.body.name.trim() : existing.name;
@@ -79,41 +80,44 @@ router.put('/:id', (req, res) => {
     return res.status(400).json({ error: 'Food item note must be 255 characters or fewer' });
   }
 
-  run(
+  const categoryId = await ensureCategory(category);
+  const unitId = await ensureUnit(unit);
+  await run(
     `UPDATE fridge_items
-     SET name = ?, note = ?, category = ?, quantity = ?, unit = ?, expiration_date = ?, storage_location = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?`,
-    [name, note, category, quantity, unit, expirationDate, storageLocation, id]
+     SET name = $1, note = $2, category_id = $3, quantity = $4, unit_id = $5, expiration_date = $6,
+         storage_location = $7, updated_at = CURRENT_TIMESTAMP
+     WHERE id = $8`,
+    [name, note, categoryId, quantity, unitId, expirationDate, storageLocation, id]
   );
-  res.json(get(`SELECT * FROM fridge_items WHERE id = ?`, [id]));
+  res.json(await foodRepo.findById(id));
 });
 
-router.patch('/:id/location', (req, res) => {
+router.patch('/:id/location', async (req, res) => {
   if (req.user.role === 'family_member' || req.user.role === 'member') {
     return res.status(403).json({ error: 'Family members cannot change storage location' });
   }
   const { storage_location } = req.body;
   if (!storage_location) return res.status(400).json({ error: 'storage_location is required' });
-  run(`UPDATE fridge_items SET storage_location = ? WHERE id = ?`, [storage_location, Number(req.params.id)]);
-  res.json(get(`SELECT * FROM fridge_items WHERE id = ?`, [Number(req.params.id)]));
+  await run(`UPDATE fridge_items SET storage_location = $1 WHERE id = $2`, [storage_location, Number(req.params.id)]);
+  res.json(await foodRepo.findById(Number(req.params.id)));
 });
 
-router.patch('/:id/expiry', (req, res) => {
+router.patch('/:id/expiry', async (req, res) => {
   if (req.user.role === 'family_member' || req.user.role === 'member') {
     return res.status(403).json({ error: 'Family members cannot change expiration date' });
   }
   const { expiration_date } = req.body;
   if (!expiration_date) return res.status(400).json({ error: 'expiration_date is required' });
-  run(`UPDATE fridge_items SET expiration_date = ? WHERE id = ?`, [expiration_date, Number(req.params.id)]);
-  res.json(get(`SELECT * FROM fridge_items WHERE id = ?`, [Number(req.params.id)]));
+  await run(`UPDATE fridge_items SET expiration_date = $1 WHERE id = $2`, [expiration_date, Number(req.params.id)]);
+  res.json(await foodRepo.findById(Number(req.params.id)));
 });
 
-router.patch('/:id/use', (req, res) => {
+router.patch('/:id/use', async (req, res) => {
   const { usedQuantity, actionType = 'consumed' } = req.body;
   if (usedQuantity === undefined || Number(usedQuantity) <= 0) {
     return res.status(400).json({ error: 'usedQuantity must be greater than 0' });
   }
-  const updated = foodRepo.adjustQuantity(
+  const updated = await foodRepo.adjustQuantity(
     Number(req.params.id),
     Number(usedQuantity),
     actionType === 'wasted' ? 'wasted' : 'consumed',
@@ -123,8 +127,8 @@ router.patch('/:id/use', (req, res) => {
   res.json(updated);
 });
 
-router.delete('/:id', (req, res) => {
-  foodRepo.delete(Number(req.params.id));
+router.delete('/:id', async (req, res) => {
+  await foodRepo.delete(Number(req.params.id));
   res.json({ message: 'Item deleted' });
 });
 

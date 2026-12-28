@@ -1,35 +1,28 @@
-const { all, get, run } = require('../db/database');
+const { transaction } = require('../db/database');
 
-function approveJoinRequest(request, approverId) {
-  run(
-    `INSERT OR IGNORE INTO family_members (family_id, user_id) VALUES (?, ?)`,
-    [request.family_id, request.user_id]
-  );
-  const user = get(`SELECT role FROM users WHERE id = ?`, [request.user_id]);
-  if (user && user.role !== 'admin') {
-    run(`UPDATE users SET role = ? WHERE id = ?`, [request.requested_role, request.user_id]);
-  }
-  run(
-    `UPDATE family_join_requests
-     SET status = 'approved', approved_by = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?`,
-    [approverId, request.id]
-  );
+async function approveJoinRequest(request, approverId) {
+  return transaction(async ({ run, get }) => {
+    await run(
+      `INSERT INTO family_members (family_id, user_id) VALUES ($1, $2) ON CONFLICT (family_id, user_id) DO NOTHING`,
+      [request.family_id, request.user_id]
+    );
+    const user = await get(`SELECT role FROM users WHERE id = $1`, [request.user_id]);
+    if (user && user.role !== 'admin') {
+      await run(`UPDATE users SET role = $1 WHERE id = $2`, [request.requested_role, request.user_id]);
+    }
+    await run(
+      `UPDATE family_join_requests
+       SET status = 'approved', approved_by = $1, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2`,
+      [approverId, request.id]
+    );
+  });
 }
 
-function deleteFamilyGroup(familyId) {
-  const lists = all(`SELECT id FROM shopping_lists WHERE family_id = ?`, [familyId]);
-  for (const list of lists) {
-    run(`DELETE FROM shopping_list_items WHERE list_id = ?`, [list.id]);
-  }
-  run(`DELETE FROM shopping_lists WHERE family_id = ?`, [familyId]);
-  run(`DELETE FROM fridge_items WHERE family_id = ?`, [familyId]);
-  run(`DELETE FROM meal_plans WHERE family_id = ?`, [familyId]);
-  run(`DELETE FROM food_logs WHERE family_id = ?`, [familyId]);
-  run(`DELETE FROM notifications WHERE family_id = ?`, [familyId]);
-  run(`DELETE FROM family_join_requests WHERE family_id = ?`, [familyId]);
-  run(`DELETE FROM family_members WHERE family_id = ?`, [familyId]);
-  run(`DELETE FROM family_groups WHERE id = ?`, [familyId]);
+async function deleteFamilyGroup(familyId) {
+  return transaction(async ({ run }) => {
+    await run(`DELETE FROM family_groups WHERE id = $1`, [familyId]);
+  });
 }
 
 module.exports = {

@@ -5,8 +5,8 @@ class ExpirationReminderService {
   /**
    * Checks for items expiring within 3 days and returns active alerts.
    */
-  getExpirationAlerts({ familyId, userId }) {
-    const expiring = foodRepo.findExpiringSoon({ familyId, userId, days: 3 });
+  async getExpirationAlerts({ familyId, userId }) {
+    const expiring = await foodRepo.findExpiringSoon({ familyId, userId, days: 3 });
     const today = new Date().toISOString().split('T')[0];
 
     return expiring.map(item => {
@@ -30,25 +30,29 @@ class ExpirationReminderService {
   /**
    * Background queue job: logs reminder notifications for expiring items.
    */
-  runReminderSweep() {
+  async runReminderSweep() {
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() + 3);
     const cutoff = cutoffDate.toISOString().split('T')[0];
 
-    const expiringAll = all(
-      `SELECT * FROM fridge_items WHERE status = 'available' AND expiration_date <= ?`,
+    const expiringAll = await all(
+      `SELECT fi.*, fc.name AS category, u.abbreviation AS unit
+       FROM fridge_items fi
+       JOIN food_categories fc ON fc.id = fi.category_id
+       JOIN units u ON u.id = fi.unit_id
+       WHERE fi.status = 'available' AND fi.expiration_date <= $1`,
       [cutoff]
     );
 
     for (const item of expiringAll) {
       const msg = `Reminder: ${item.name} expires on ${item.expiration_date}. Consider using it soon!`;
-      const existing = all(
-        `SELECT id FROM notifications WHERE user_id = ? AND message = ? AND is_read = 0`,
+      const existing = await all(
+        `SELECT id FROM notifications WHERE user_id = $1 AND message = $2 AND is_read = 0`,
         [item.user_id, msg]
       );
       if (existing.length === 0) {
-        run(
-          `INSERT INTO notifications (user_id, family_id, type, message) VALUES (?, ?, 'expiration_alert', ?)`,
+        await run(
+          `INSERT INTO notifications (user_id, family_id, type, message) VALUES ($1, $2, 'expiration_alert', $3)`,
           [item.user_id, item.family_id, msg]
         );
       }

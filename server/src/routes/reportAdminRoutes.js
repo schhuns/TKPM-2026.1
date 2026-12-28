@@ -1,10 +1,10 @@
-const express = require('express');
 const bcrypt = require('bcryptjs');
-const { all, get, run } = require('../db/database');
+const { all, get, run, transaction } = require('../db/database');
 const { authenticateToken, requireRole, getMetrics } = require('../middleware/auth');
 const { approveJoinRequest, deleteFamilyGroup } = require('../utils/familyMembership');
+const { createRouter } = require('../utils/asyncRouter');
 
-const router = express.Router();
+const router = createRouter();
 router.use(authenticateToken);
 
 function isValidReportDate(value) {
@@ -14,7 +14,7 @@ function isValidReportDate(value) {
 }
 
 // Reports & Statistics (accessible to all authenticated users for their family)
-router.get('/reports/summary', (req, res) => {
+router.get('/reports/summary', async (req, res) => {
   const familyId = req.user.familyId || -1;
   const userId = req.user.id;
   const hasDateRange = req.query.from !== undefined || req.query.to !== undefined;
@@ -42,41 +42,47 @@ router.get('/reports/summary', (req, res) => {
     ? requestedPeriod
     : 'all_time';
   const periodDateFilter = {
-    daily: `AND date(fl.logged_at, 'localtime') = date('now', 'localtime')`,
-    weekly: `AND date(fl.logged_at, 'localtime') >= date('now', 'localtime', '-6 days', 'weekday 1')
-      AND date(fl.logged_at, 'localtime') < date('now', 'localtime', '-6 days', 'weekday 1', '+7 days')`,
-    monthly: `AND date(fl.logged_at, 'localtime') >= date('now', 'localtime', 'start of month')
-      AND date(fl.logged_at, 'localtime') < date('now', 'localtime', 'start of month', '+1 month')`,
-    yearly: `AND date(fl.logged_at, 'localtime') >= date('now', 'localtime', 'start of year')
-      AND date(fl.logged_at, 'localtime') < date('now', 'localtime', 'start of year', '+1 year')`
+    daily: `AND fl.logged_at::date = CURRENT_DATE`,
+    weekly: `AND fl.logged_at::date >= date_trunc('week', CURRENT_DATE)::date
+      AND fl.logged_at::date < (date_trunc('week', CURRENT_DATE) + INTERVAL '1 week')::date`,
+    monthly: `AND fl.logged_at::date >= date_trunc('month', CURRENT_DATE)::date
+      AND fl.logged_at::date < (date_trunc('month', CURRENT_DATE) + INTERVAL '1 month')::date`,
+    yearly: `AND fl.logged_at::date >= date_trunc('year', CURRENT_DATE)::date
+      AND fl.logged_at::date < (date_trunc('year', CURRENT_DATE) + INTERVAL '1 year')::date`
   };
   const dateFilter = from
-    ? `AND date(fl.logged_at, 'localtime') BETWEEN date(?) AND date(?)`
+    ? `AND fl.logged_at::date BETWEEN $3::date AND $4::date`
     : periodDateFilter[period] || '';
   const queryParams = from ? [familyId, userId, from, to] : [familyId, userId];
   if (from) period = 'custom';
 
-  const byAction = all(
-    `SELECT fl.action_type, COUNT(*) as count, SUM(fl.quantity) as total_qty
+  const byAction = await all(
+    `SELECT fl.action_type, COUNT(*)::INTEGER as count, SUM(fl.quantity)::DOUBLE PRECISION as total_qty
      FROM food_logs fl
-     WHERE (fl.family_id = ? OR fl.user_id = ?) ${dateFilter}
+     WHERE (fl.family_id = $1 OR fl.user_id = $2) ${dateFilter}
      GROUP BY fl.action_type`,
     queryParams
   );
 
-  const byCategory = all(
-    `SELECT fl.category, fl.action_type, COUNT(*) as count, SUM(fl.quantity) as total_qty
+  const byCategory = await all(
+    `SELECT fc.name AS category, fl.action_type, COUNT(*)::INTEGER as count,
+            SUM(fl.quantity)::DOUBLE PRECISION as total_qty
      FROM food_logs fl
-     WHERE (fl.family_id = ? OR fl.user_id = ?) ${dateFilter}
-     GROUP BY fl.category, fl.action_type`,
+     JOIN food_categories fc ON fc.id = fl.category_id
+     WHERE (fl.family_id = $1 OR fl.user_id = $2) ${dateFilter}
+     GROUP BY fc.name, fl.action_type`,
     queryParams
   );
 
-  const activityLogs = all(
-    `SELECT fl.*, u.name as performed_by
+  const activityLogs = await all(
+    `SELECT fl.id, fl.family_id, fl.user_id, fl.item_name, fc.name AS category,
+            fl.quantity::DOUBLE PRECISION AS quantity, units.abbreviation AS unit,
+            fl.action_type, fl.logged_at, u.name as performed_by
      FROM food_logs fl
+     JOIN food_categories fc ON fc.id = fl.category_id
+     JOIN units ON units.id = fl.unit_id
      LEFT JOIN users u ON u.id = fl.user_id
-     WHERE (fl.family_id = ? OR fl.user_id = ?) ${dateFilter}
+     WHERE (fl.family_id = $1 OR fl.user_id = $2) ${dateFilter}
      ORDER BY fl.logged_at DESC`,
     queryParams
   );
@@ -85,11 +91,11 @@ router.get('/reports/summary', (req, res) => {
 });
 
 // Admin-only routes
-router.get('/admin/families', requireRole('admin'), (req, res) => {
-  const groups = all(
+router.get('/admin/families', requireRole('admin'), async (req, res) => {
+  const groups = await all(
     `SELECT fg.id, fg.name, fg.invite_code, fg.created_at,
-            COUNT(u.id) as member_count,
-            GROUP_CONCAT(u.name, ', ') as members
+            COUNT(u.id)::INTEGER as member_count,
+            string_agg(u.name, ', ' ORDER BY u.name) as members
      FROM family_groups fg
      LEFT JOIN family_members fm ON fg.id = fm.family_id
      LEFT JOIN users u ON fm.user_id = u.id AND u.role != 'admin'
@@ -99,54 +105,54 @@ router.get('/admin/families', requireRole('admin'), (req, res) => {
   res.json(groups);
 });
 
-router.post('/admin/families', requireRole('admin'), (req, res) => {
+router.post('/admin/families', requireRole('admin'), async (req, res) => {
   const { name, inviteCode } = req.body;
   if (!name) return res.status(400).json({ error: 'Group name is required' });
   const code = (inviteCode && inviteCode.trim()) || `FAM-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-  const existing = get(`SELECT id FROM family_groups WHERE invite_code = ?`, [code]);
+  const existing = await get(`SELECT id FROM family_groups WHERE invite_code = $1`, [code]);
   if (existing) return res.status(409).json({ error: 'Invite code already exists' });
 
-  const id = run(`INSERT INTO family_groups (name, invite_code, created_by) VALUES (?, ?, ?)`, [name.trim(), code, req.user.id]);
-  res.status(201).json(get(`SELECT * FROM family_groups WHERE id = ?`, [id]));
+  const id = await run(`INSERT INTO family_groups (name, invite_code, created_by) VALUES ($1, $2, $3)`, [name.trim(), code, req.user.id]);
+  res.status(201).json(await get(`SELECT * FROM family_groups WHERE id = $1`, [id]));
 });
 
-router.put('/admin/families/:id', requireRole('admin'), (req, res) => {
+router.put('/admin/families/:id', requireRole('admin'), async (req, res) => {
   const id = Number(req.params.id);
   const { name, inviteCode } = req.body;
-  const group = get(`SELECT * FROM family_groups WHERE id = ?`, [id]);
+  const group = await get(`SELECT * FROM family_groups WHERE id = $1`, [id]);
   if (!group) return res.status(404).json({ error: 'Family group not found' });
 
   const nextName = name ? name.trim() : group.name;
   const nextCode = inviteCode ? inviteCode.trim() : group.invite_code;
-  run(`UPDATE family_groups SET name = ?, invite_code = ? WHERE id = ?`, [nextName, nextCode, id]);
-  res.json(get(`SELECT * FROM family_groups WHERE id = ?`, [id]));
+  await run(`UPDATE family_groups SET name = $1, invite_code = $2 WHERE id = $3`, [nextName, nextCode, id]);
+  res.json(await get(`SELECT * FROM family_groups WHERE id = $1`, [id]));
 });
 
-router.delete('/admin/families/:id', requireRole('admin'), (req, res) => {
+router.delete('/admin/families/:id', requireRole('admin'), async (req, res) => {
   const id = Number(req.params.id);
-  const family = get(`SELECT id FROM family_groups WHERE id = ?`, [id]);
+  const family = await get(`SELECT id FROM family_groups WHERE id = $1`, [id]);
   if (!family) return res.status(404).json({ error: 'Family group not found' });
-  deleteFamilyGroup(id);
+  await deleteFamilyGroup(id);
   res.json({ message: 'Family group deleted' });
 });
 
-router.get('/admin/families/:id/members', requireRole('admin'), (req, res) => {
+router.get('/admin/families/:id/members', requireRole('admin'), async (req, res) => {
   const familyId = Number(req.params.id);
-  const family = get(`SELECT id, name FROM family_groups WHERE id = ?`, [familyId]);
+  const family = await get(`SELECT id, name FROM family_groups WHERE id = $1`, [familyId]);
   if (!family) return res.status(404).json({ error: 'Family group not found' });
-  const members = all(
+  const members = await all(
     `SELECT u.id, u.name, u.email, u.role, fm.joined_at
      FROM family_members fm JOIN users u ON u.id = fm.user_id
-     WHERE fm.family_id = ? AND u.role != 'admin'
-     ORDER BY fm.joined_at ASC, u.name COLLATE NOCASE ASC`,
+     WHERE fm.family_id = $1 AND u.role != 'admin'
+     ORDER BY fm.joined_at ASC, LOWER(u.name) ASC`,
     [familyId]
   );
   res.json({ family, members });
 });
 
-router.post('/admin/families/:id/members', requireRole('admin'), (req, res) => {
+router.post('/admin/families/:id/members', requireRole('admin'), async (req, res) => {
   const familyId = Number(req.params.id);
-  const family = get(`SELECT id FROM family_groups WHERE id = ?`, [familyId]);
+  const family = await get(`SELECT id FROM family_groups WHERE id = $1`, [familyId]);
   if (!family) return res.status(404).json({ error: 'Family group not found' });
 
   const email = typeof req.body.email === 'string' ? req.body.email.trim() : '';
@@ -154,12 +160,12 @@ router.post('/admin/families/:id/members', requireRole('admin'), (req, res) => {
   if (!email || !['homemaker', 'family_member'].includes(role)) {
     return res.status(400).json({ error: 'Email and a valid family role are required' });
   }
-  const user = get(`SELECT id, role FROM users WHERE LOWER(email) = LOWER(?)`, [email]);
+  const user = await get(`SELECT id, role FROM users WHERE LOWER(email) = LOWER($1)`, [email]);
   if (!user) return res.status(404).json({ error: 'User not found' });
   if (user.role === 'admin') {
     return res.status(409).json({ error: 'Administrators oversee all families and are not family members' });
   }
-  const membership = get(`SELECT family_id FROM family_members WHERE user_id = ?`, [user.id]);
+  const membership = await get(`SELECT family_id FROM family_members WHERE user_id = $1`, [user.id]);
   if (membership) {
     return res.status(409).json({
       error: membership.family_id === familyId
@@ -168,31 +174,35 @@ router.post('/admin/families/:id/members', requireRole('admin'), (req, res) => {
     });
   }
 
-  run(`INSERT INTO family_members (family_id, user_id) VALUES (?, ?)`, [familyId, user.id]);
-  if (user.role !== 'admin') run(`UPDATE users SET role = ? WHERE id = ?`, [role, user.id]);
-  run(
-    `UPDATE family_join_requests
-     SET requested_role = ?, status = 'approved', approved_by = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE family_id = ? AND user_id = ? AND status IN ('invited', 'pending')`,
-    [role, req.user.id, familyId, user.id]
-  );
+  await transaction(async query => {
+    await query.run(`INSERT INTO family_members (family_id, user_id) VALUES ($1, $2)`, [familyId, user.id]);
+    if (user.role !== 'admin') await query.run(`UPDATE users SET role = $1 WHERE id = $2`, [role, user.id]);
+    await query.run(
+      `UPDATE family_join_requests
+       SET requested_role = $1, status = 'approved', approved_by = $2, updated_at = CURRENT_TIMESTAMP
+       WHERE family_id = $3 AND user_id = $4 AND status IN ('invited', 'pending')`,
+      [role, req.user.id, familyId, user.id]
+    );
+  });
   res.status(201).json({ message: 'Family member added' });
 });
 
-router.delete('/admin/families/:familyId/members/:userId', requireRole('admin'), (req, res) => {
+router.delete('/admin/families/:familyId/members/:userId', requireRole('admin'), async (req, res) => {
   const familyId = Number(req.params.familyId);
   const userId = Number(req.params.userId);
-  const membership = get(
-    `SELECT id FROM family_members WHERE family_id = ? AND user_id = ?`,
+  const membership = await get(
+    `SELECT id FROM family_members WHERE family_id = $1 AND user_id = $2`,
     [familyId, userId]
   );
   if (!membership) return res.status(404).json({ error: 'Family member not found' });
-  run(`DELETE FROM family_members WHERE id = ?`, [membership.id]);
+  await transaction(async ({ run: execute }) => {
+    await execute(`DELETE FROM family_members WHERE id = $1`, [membership.id]);
+  });
   res.json({ message: 'Family member removed' });
 });
 
-router.get('/admin/family-join-requests', requireRole('admin'), (req, res) => {
-  res.json(all(
+router.get('/admin/family-join-requests', requireRole('admin'), async (req, res) => {
+  res.json(await all(
     `SELECT r.id, r.family_id, r.user_id, r.requested_role, r.status, r.created_at,
             u.name, u.email, fg.name AS family_name
      FROM family_join_requests r
@@ -203,13 +213,13 @@ router.get('/admin/family-join-requests', requireRole('admin'), (req, res) => {
   ));
 });
 
-router.post('/admin/family-join-requests/:id/approve', requireRole('admin'), (req, res) => {
-  const request = get(
-    `SELECT * FROM family_join_requests WHERE id = ? AND status IN ('invited', 'pending')`,
+router.post('/admin/family-join-requests/:id/approve', requireRole('admin'), async (req, res) => {
+  const request = await get(
+    `SELECT * FROM family_join_requests WHERE id = $1 AND status IN ('invited', 'pending')`,
     [Number(req.params.id)]
   );
   if (!request) return res.status(404).json({ error: 'Open family request not found' });
-  const requestedUser = get(`SELECT role FROM users WHERE id = ?`, [request.user_id]);
+  const requestedUser = await get(`SELECT role FROM users WHERE id = $1`, [request.user_id]);
   if (!requestedUser || requestedUser.role === 'admin') {
     return res.status(409).json({ error: 'Administrators do not join family groups' });
   }
@@ -219,55 +229,55 @@ router.post('/admin/family-join-requests/:id/approve', requireRole('admin'), (re
       return res.status(400).json({ error: 'Choose a role before approving this invitation' });
     }
     request.requested_role = role;
-    run(`UPDATE family_join_requests SET requested_role = ? WHERE id = ?`, [role, request.id]);
+    await run(`UPDATE family_join_requests SET requested_role = $1 WHERE id = $2`, [role, request.id]);
   }
-  const membership = get(`SELECT family_id FROM family_members WHERE user_id = ?`, [request.user_id]);
+  const membership = await get(`SELECT family_id FROM family_members WHERE user_id = $1`, [request.user_id]);
   if (membership && membership.family_id !== request.family_id) {
     return res.status(409).json({ error: 'User must leave their current family before joining another' });
   }
-  approveJoinRequest(request, req.user.id);
+  await approveJoinRequest(request, req.user.id);
   res.json({ message: 'Family request approved' });
 });
 
-router.post('/admin/family-join-requests/:id/reject', requireRole('admin'), (req, res) => {
-  const request = get(
-    `SELECT id FROM family_join_requests WHERE id = ? AND status IN ('invited', 'pending')`,
+router.post('/admin/family-join-requests/:id/reject', requireRole('admin'), async (req, res) => {
+  const request = await get(
+    `SELECT id FROM family_join_requests WHERE id = $1 AND status IN ('invited', 'pending')`,
     [Number(req.params.id)]
   );
   if (!request) return res.status(404).json({ error: 'Open family request not found' });
-  run(
-    `UPDATE family_join_requests SET status = 'rejected', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+  await run(
+    `UPDATE family_join_requests SET status = 'rejected', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
     [request.id]
   );
   res.json({ message: 'Family request rejected' });
 });
 
-router.get('/admin/users', requireRole('admin'), (req, res) => {
-  const users = all(`SELECT id, name, email, role, preferences, is_locked, created_at FROM users ORDER BY id ASC`).map(u => ({
+router.get('/admin/users', requireRole('admin'), async (req, res) => {
+  const users = (await all(`SELECT id, name, email, role, preferences, is_locked, created_at FROM users ORDER BY id ASC`)).map(u => ({
     ...u,
     preferences: JSON.parse(u.preferences || '{}')
   }));
   res.json(users);
 });
 
-router.post('/admin/users', requireRole('admin'), (req, res) => {
+router.post('/admin/users', requireRole('admin'), async (req, res) => {
   const { name, email, password = 'password123', role = 'homemaker', preferences = {} } = req.body;
   if (!name || !email) return res.status(400).json({ error: 'Name and email are required' });
-  const existing = get(`SELECT id FROM users WHERE email = ?`, [email]);
+  const existing = await get(`SELECT id FROM users WHERE email = $1`, [email]);
   if (existing) return res.status(409).json({ error: 'Email already exists' });
 
   const hash = bcrypt.hashSync(password, 8);
-  const id = run(
-    `INSERT INTO users (name, email, password_hash, role, preferences) VALUES (?, ?, ?, ?, ?)`,
+  const id = await run(
+    `INSERT INTO users (name, email, password_hash, role, preferences) VALUES ($1, $2, $3, $4, $5)`,
     [name, email, hash, role, JSON.stringify(preferences)]
   );
-  res.status(201).json(get(`SELECT id, name, email, role, preferences, created_at FROM users WHERE id = ?`, [id]));
+  res.status(201).json(await get(`SELECT id, name, email, role, preferences, created_at FROM users WHERE id = $1`, [id]));
 });
 
-router.put('/admin/users/:id', requireRole('admin'), (req, res) => {
+router.put('/admin/users/:id', requireRole('admin'), async (req, res) => {
   const id = Number(req.params.id);
   const { name, email, role, preferences } = req.body;
-  const user = get(`SELECT * FROM users WHERE id = ?`, [id]);
+  const user = await get(`SELECT * FROM users WHERE id = $1`, [id]);
   if (!user) return res.status(404).json({ error: 'User not found' });
 
   const nextName = name ? name.trim() : user.name;
@@ -275,64 +285,59 @@ router.put('/admin/users/:id', requireRole('admin'), (req, res) => {
   const nextRole = ['homemaker', 'family_member', 'admin'].includes(role) ? role : user.role;
   const nextPrefs = preferences !== undefined ? JSON.stringify(preferences) : user.preferences;
 
-  run(`UPDATE users SET name = ?, email = ?, role = ?, preferences = ? WHERE id = ?`, [nextName, nextEmail, nextRole, nextPrefs, id]);
-  if (nextRole === 'admin') {
-    run(`DELETE FROM family_members WHERE user_id = ?`, [id]);
-    run(
+  await transaction(async query => {
+    await query.run(`UPDATE users SET name = $1, email = $2, role = $3, preferences = $4 WHERE id = $5`, [nextName, nextEmail, nextRole, nextPrefs, id]);
+    if (nextRole === 'admin') {
+      await query.run(`DELETE FROM family_members WHERE user_id = $1`, [id]);
+      await query.run(
       `UPDATE family_join_requests
        SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
-       WHERE user_id = ? AND status IN ('invited', 'pending')`,
-      [id]
-    );
-  }
-  res.json(get(`SELECT id, name, email, role, preferences, created_at FROM users WHERE id = ?`, [id]));
+       WHERE user_id = $1 AND status IN ('invited', 'pending')`,
+      [id]);
+    }
+  });
+  res.json(await get(`SELECT id, name, email, role, preferences, created_at FROM users WHERE id = $1`, [id]));
 });
 
-router.patch('/admin/users/:id/lock', requireRole('admin'), (req, res) => {
+router.patch('/admin/users/:id/lock', requireRole('admin'), async (req, res) => {
   const id = Number(req.params.id);
   if (id === req.user.id) return res.status(400).json({ error: 'Cannot lock your own admin account' });
-  const user = get(`SELECT id, is_locked FROM users WHERE id = ?`, [id]);
+  const user = await get(`SELECT id, is_locked FROM users WHERE id = $1`, [id]);
   if (!user) return res.status(404).json({ error: 'User not found' });
 
   const nextLocked = user.is_locked ? 0 : 1;
-  run(`UPDATE users SET is_locked = ? WHERE id = ?`, [nextLocked, id]);
+  await run(`UPDATE users SET is_locked = $1 WHERE id = $2`, [nextLocked, id]);
   res.json({ id, is_locked: nextLocked, message: nextLocked ? 'User account locked' : 'User account unlocked' });
 });
 
-router.delete('/admin/users/:id', requireRole('admin'), (req, res) => {
+router.delete('/admin/users/:id', requireRole('admin'), async (req, res) => {
   const id = Number(req.params.id);
   if (id === req.user.id) return res.status(400).json({ error: 'Cannot delete your own admin account' });
-  run(`DELETE FROM family_members WHERE user_id = ?`, [id]);
-  run(
-    `UPDATE family_join_requests
-     SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
-     WHERE user_id = ? AND status IN ('invited', 'pending')`,
-    [id]
-  );
-  run(`DELETE FROM users WHERE id = ?`, [id]);
+  await run(`DELETE FROM users WHERE id = $1`, [id]);
   res.json({ message: 'User deleted' });
 });
 
-router.post('/admin/catalogs/categories', requireRole('admin'), (req, res) => {
+router.post('/admin/catalogs/categories', requireRole('admin'), async (req, res) => {
   const { name, storageAdvice, defaultShelfLifeDays = 7 } = req.body;
   if (!name || !storageAdvice) return res.status(400).json({ error: 'name and storageAdvice required' });
-  const id = run(
-    `INSERT INTO food_categories (name, storage_advice, default_shelf_life_days) VALUES (?, ?, ?)`,
+  const id = await run(
+    `INSERT INTO food_categories (name, storage_advice, default_shelf_life_days) VALUES ($1, $2, $3)`,
     [name, storageAdvice, Number(defaultShelfLifeDays)]
   );
-  res.status(201).json(get(`SELECT * FROM food_categories WHERE id = ?`, [id]));
+  res.status(201).json(await get(`SELECT * FROM food_categories WHERE id = $1`, [id]));
 });
 
-router.post('/admin/catalogs/units', requireRole('admin'), (req, res) => {
+router.post('/admin/catalogs/units', requireRole('admin'), async (req, res) => {
   const { name, abbreviation } = req.body;
   if (!name || !abbreviation) return res.status(400).json({ error: 'name and abbreviation required' });
-  const id = run(`INSERT INTO units (name, abbreviation) VALUES (?, ?)`, [name, abbreviation]);
-  res.status(201).json(get(`SELECT * FROM units WHERE id = ?`, [id]));
+  const id = await run(`INSERT INTO units (name, abbreviation) VALUES ($1, $2)`, [name, abbreviation]);
+  res.status(201).json(await get(`SELECT * FROM units WHERE id = $1`, [id]));
 });
 
-router.get('/admin/moderation', requireRole('admin'), (req, res) => {
-  const suspiciousItems = all(
-    `SELECT fi.*, u.name as owner_name FROM fridge_items fi
+router.get('/admin/moderation', requireRole('admin'), async (req, res) => {
+  const suspiciousItems = await all(
+    `SELECT fi.*, fc.name AS category, units.abbreviation AS unit, u.name as owner_name FROM fridge_items fi
+     JOIN food_categories fc ON fc.id = fi.category_id JOIN units ON units.id = fi.unit_id
      JOIN users u ON fi.user_id = u.id
      WHERE fi.quantity <= 0 OR LENGTH(fi.name) < 2 OR fi.flagged_invalid = 1
      ORDER BY fi.created_at DESC`
@@ -340,7 +345,7 @@ router.get('/admin/moderation', requireRole('admin'), (req, res) => {
   res.json({ suspiciousItems });
 });
 
-router.get('/admin/metrics', requireRole('admin'), (req, res) => {
+router.get('/admin/metrics', requireRole('admin'), async (req, res) => {
   res.json(getMetrics());
 });
 

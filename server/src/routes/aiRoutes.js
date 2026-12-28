@@ -1,8 +1,8 @@
-const express = require('express');
 const { authenticateToken } = require('../middleware/auth');
 const aiFacade = require('../services/AISuggestionFacade');
+const { createRouter } = require('../utils/asyncRouter');
 
-const router = express.Router();
+const router = createRouter();
 router.use(authenticateToken);
 
 function sendGeminiError(res, error) {
@@ -39,15 +39,15 @@ router.get('/evaluate', async (req, res) => {
   }
 });
 
-router.post('/parse-receipt', (req, res) => {
+router.post('/parse-receipt', async (req, res) => {
   const { rawText } = req.body;
   if (!rawText) return res.status(400).json({ error: 'rawText is required' });
   const items = aiFacade.parseReceiptText(rawText);
   res.json({ items });
 });
 
-router.get('/forecast', (req, res) => {
-  const forecasts = aiFacade.forecastConsumption({
+router.get('/forecast', async (req, res) => {
+  const forecasts = await aiFacade.forecastConsumption({
     familyId: req.user.familyId,
     userId: req.user.id
   });

@@ -6,13 +6,15 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env server/src/index.js",
     "dev": "node --watch --env-file-if-exists=.env server/src/index.js",
-    "test": "node server/tests/run-tests.js"
+    "test": "NODE_ENV=test node --env-file-if-exists=.env --env-file-if-exists=.env.test server/tests/run-tests.js",
+    "migrate:sqlite": "node --env-file-if-exists=.env server/scripts/migrate-sqlite-to-postgres.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
     "express": "^4.19.2",
     "bcryptjs": "^2.4.3",
     "jsonwebtoken": "^9.0.2",
+    "pg": "^8.13.1",
     "sql.js": "^1.11.0"
   }
 }

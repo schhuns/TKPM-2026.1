@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: freshplan
+      POSTGRES_PASSWORD: freshplan
+      POSTGRES_DB: freshplan
+    ports:
+      - "5433:5432"
+    volumes:
+      - freshplan_postgres_data:/var/lib/postgresql/data
+      - ./server/src/db/init-test-database.sql:/docker-entrypoint-initdb.d/01-test-database.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U freshplan -d freshplan"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  freshplan_postgres_data:

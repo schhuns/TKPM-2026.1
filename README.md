@@ -8,17 +8,44 @@ A full-stack web application for planning shopping trips, managing refrigerator 
 - **Gemini dish generation**: `GeminiRecipeGenerator` (`server/src/services/GeminiRecipeGenerator.js`) generates recipe candidates using the household's available inventory and food preferences
 - **Quantity-aware dish suggestions**: `AISuggestionFacade` (`server/src/services/AISuggestionFacade.js`) checks generated recipes against stock, aggregates matching fridge lots, converts compatible mass/volume units, and reports shortages or unit mismatches
 - **Reminder Service**: `ExpirationReminderService` (`server/src/services/ExpirationReminderService.js`) for 3-day expiration alerts
-- **Database**: SQLite via `sql.js` persisted to `data/grocery.sqlite`
+- **Database**: PostgreSQL via `pg`; versioned schema migrations run on startup. `sql.js` remains available for importing an existing SQLite database.
 
 ## Quick Start
-Requires Node.js 22 or later.
+Requires Node.js 22 or later and Docker Compose.
 
 ```bash
 npm install
-npm test
+docker compose up -d
+cp .env.example .env
+```
+
+The Compose setup publishes PostgreSQL on host port `5433` (container port `5432`) to avoid colliding with a PostgreSQL server already running on your Mac. Set `DATABASE_URL` and `TEST_DATABASE_URL` in `.env` if your PostgreSQL credentials or ports differ from these defaults. The test URL must point to a separate database. The Compose setup creates both `freshplan` and `freshplan_test` on first initialization.
+
+The application applies pending SQL migrations automatically when it starts. To start FreshPlan:
+
+```bash
 npm start
 ```
-Open `http://localhost:3000` in your browser.
+
+Open `http://localhost:3000` in your browser. The demo accounts are inserted only if the application database has no users.
+
+## Migrating an Existing SQLite Database
+To retain data from the previous SQLite version, stop the application, start PostgreSQL, and set `DATABASE_URL` in `.env` to the empty PostgreSQL target. Run the importer before starting FreshPlan (which otherwise seeds demo accounts):
+
+```bash
+npm run migrate:sqlite -- /path/to/grocery.sqlite
+```
+
+The source path is optional and defaults to `server/data/grocery.sqlite`. The importer runs the schema migrations and copies existing records in a transaction; it refuses to import if the PostgreSQL target already contains users. Keep a backup of the SQLite file and verify the imported data before retiring it.
+
+## Tests
+Run the test suite with:
+
+```bash
+npm test
+```
+
+Tests use `TEST_DATABASE_URL`, apply migrations, and modify their database. Keep it pointed at the dedicated `freshplan_test` database; do not use the application database for tests.
 
 ## Gemini Configuration
 Copy `.env.example` to `.env` and set `GEMINI_API_KEY` to a valid Google AI Studio key. `.env` is ignored by Git. `GEMINI_MODEL` is optional and defaults to `gemini-3.5-flash-lite`, a stable, cost-efficient Flash model. Run the app with `npm start` or `npm run dev` so Node loads the local environment file.
